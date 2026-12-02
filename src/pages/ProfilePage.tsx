@@ -42,12 +42,13 @@ type ProfileFormData = z.infer<typeof profileSchema>;
 const ProfilePage = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isGerenteGeral } = useAuth();
 
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isFetchingCep, setIsFetchingCep] = useState(false);
+  const [birthDateLocked, setBirthDateLocked] = useState(false);
   const [deliveryType, setDeliveryType] = useState<'local' | 'correios' | null>(null);
 
   // New states for address edit permission
@@ -165,6 +166,7 @@ const ProfilePage = () => {
         if (error) {
           console.error("Erro ao buscar perfil:", error);
         } else if (profileData && isMounted) {
+          setBirthDateLocked(Boolean(profileData.birth_date_locked));
           const initialFormValues = {
             first_name: profileData.first_name || '',
             last_name: profileData.last_name || '',
@@ -334,7 +336,10 @@ const ProfilePage = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                   <div className="space-y-3">
                     <Label htmlFor="date_of_birth" className="text-xs font-black uppercase tracking-[0.2em] text-stone-500">Data de Nascimento</Label>
-                    <Controller name="date_of_birth" control={control} render={({ field }) => <DatePicker value={field.value} onChange={field.onChange} />} />
+                    <fieldset disabled={birthDateLocked && !isAdmin && !isGerenteGeral} className="disabled:opacity-60">
+                      <Controller name="date_of_birth" control={control} render={({ field }) => <DatePicker value={field.value} onChange={field.onChange} />} />
+                    </fieldset>
+                    {birthDateLocked && !isAdmin && !isGerenteGeral && <p className="text-xs text-stone-500">Data confirmada no clube. Para corrigir, entre em contato com o suporte.</p>}
                     {errors.date_of_birth && <p className="text-xs font-bold text-red-400">{errors.date_of_birth.message}</p>}
                   </div>
                   <div className="space-y-3">

@@ -62,6 +62,7 @@ const CompleteProfilePage = () => {
   const [cpfError, setCpfError] = useState<string | null>(null);
   const [isCheckingCpf, setIsCheckingCpf] = useState(false);
   const [cpfValidated, setCpfValidated] = useState(false);
+  const [birthDateLocked, setBirthDateLocked] = useState(false);
 
   const { register, handleSubmit, control, setValue, getValues, watch, formState: { errors } } = useForm<ProfileFormData>({
     resolver: zodResolver(profileSchema),
@@ -140,6 +141,8 @@ const CompleteProfilePage = () => {
 
         // Pre-fill existing data so user doesn't have to retype
         if (profile) {
+          setBirthDateLocked(Boolean(profile.birth_date_locked));
+          if (profile.date_of_birth) setValue('date_of_birth', new Date(`${profile.date_of_birth}T00:00:00`));
           if (profile.first_name) setValue('first_name', profile.first_name);
           if (profile.last_name) setValue('last_name', profile.last_name);
           if (profile.phone) setValue('phone', maskPhone(profile.phone));
@@ -531,15 +534,16 @@ const CompleteProfilePage = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   <div className="space-y-2">
                     <Label htmlFor="date_of_birth" className="text-charcoal-gray">Data de Nascimento {requiredStar('date_of_birth') && <span className="text-red-500">*</span>}</Label>
-                    <div>
-                                            <Controller
-                                                name="date_of_birth"
-                                                control={control}
-                                                render={({ field }) => (
-                                                  <DatePicker value={field.value} onChange={field.onChange} className="w-full" />
-                                                )}
-                                            />
-                                        </div>
+                    <fieldset disabled={birthDateLocked} className="disabled:opacity-60">
+                      <Controller
+                        name="date_of_birth"
+                        control={control}
+                        render={({ field }) => (
+                          <DatePicker value={field.value} onChange={field.onChange} className="w-full" />
+                        )}
+                      />
+                    </fieldset>
+                    {birthDateLocked && <p className="text-xs text-stone-500">Sua data confirmada foi preservada. Para corrigir, entre em contato com o suporte.</p>}
                     {errors.date_of_birth && <p className="text-xs text-red-500 font-bold">{errors.date_of_birth.message}</p>}
                   </div>
                   <div className="space-y-2">

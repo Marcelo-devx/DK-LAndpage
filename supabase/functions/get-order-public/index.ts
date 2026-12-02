@@ -72,7 +72,7 @@ serve(async (req: Request) => {
 
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
-      .select('id, created_at, total_price, shipping_cost, donation_amount, status, payment_method, shipping_address, guest_email')
+      .select('id, created_at, total_price, shipping_cost, donation_amount, coupon_discount, status, payment_method, shipping_address, guest_email')
       .eq('id', Number(orderId))
       .single()
 

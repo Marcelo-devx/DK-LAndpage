@@ -17,6 +17,7 @@ interface Order {
   total_price: number;
   shipping_cost: number;
   donation_amount: number;
+  coupon_discount: number;
   status: string;
   payment_method: string | null;
   shipping_address?: {
@@ -58,6 +59,7 @@ const ConfirmacaoPedido = () => {
       total_price: Number(o?.total_price ?? 0),
       shipping_cost: Number(o?.shipping_cost ?? 0),
       donation_amount: Number(o?.donation_amount ?? 0),
+      coupon_discount: Number(o?.coupon_discount ?? 0),
       status: o?.status || 'Pendente',
       payment_method: o?.payment_method || (o?.shipping_address?.payment_method ?? 'Pix'),
       shipping_address: o?.shipping_address || {},

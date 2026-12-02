@@ -122,7 +122,7 @@ const Login = () => {
   const from = location.state?.from?.pathname || '/';
 
   const params = new URLSearchParams(location.search);
-  const initialView = params.get('view') === 'sign_up' ? 'sign_up' : 'sign_in';
+  const initialView = params.get('view') === 'sign_up' ? 'sign_up' : params.get('view') === 'forgot_password' ? 'forgot_password' : 'sign_in';
   const [view, setView] = useState<CustomView>(initialView as CustomView);
 
   // Referral info
@@ -408,34 +408,26 @@ const Login = () => {
     }
     setIsSendingForgot(true);
     try {
-      const res = await supabase.functions.invoke('forgot-password', { body: { email, captchaToken } });
+      const redirectTo = new URL('/reset-password', window.location.origin).href;
+      const res = await supabase.functions.invoke('forgot-password', { body: { email, captchaToken, redirectTo } });
       if (res.error) {
         let errMsg = res.error.message || '';
         if (res.error.context instanceof Response) {
           const details = await res.error.context.json().catch(() => null);
           errMsg = details?.error || errMsg;
         }
-        if (errMsg.toLowerCase().includes('not found') || errMsg.toLowerCase().includes('no user')) {
-          setForgotError({ message: 'Nenhuma conta encontrada com este e-mail.', hint: 'Verifique o e-mail digitado ou crie uma conta nova na aba "Criar Conta".' });
-        } else {
-          setForgotError(translateAuthError(errMsg || 'Erro ao enviar nova senha'));
-        }
+        setForgotError({ message: errMsg || 'Não foi possível solicitar o link.', hint: 'Sua senha não foi alterada. Aguarde um minuto antes de tentar novamente.' });
         return;
       }
 
       const resData = res.data as Record<string, unknown> | null;
       if (resData?.error) {
-        const errMsg = String(resData.error) || '';
-        if (errMsg.toLowerCase().includes('not found') || errMsg.toLowerCase().includes('no user') || errMsg.toLowerCase().includes('nenhuma conta')) {
-          setForgotError({ message: 'Nenhuma conta encontrada com este e-mail.', hint: 'Verifique o e-mail digitado ou crie uma conta nova na aba "Criar Conta".' });
-        } else {
-          setForgotError(translateAuthError(errMsg));
-        }
+        setForgotError({ message: String(resData.error), hint: 'Sua senha não foi alterada.' });
         return;
       }
 
       setForgotSent(true);
-      showSuccess('Nova senha enviada para seu e-mail!');
+      showSuccess('Se houver uma conta elegível, você receberá um link de recuperação.');
 
     } catch (err: any) {
       logger.error('[Login] handleForgotPassword unexpected error:', err);
@@ -689,8 +681,8 @@ const Login = () => {
                           </div>
                           <p className="text-sm font-bold text-charcoal-gray">Esqueceu sua senha?</p>
                           <p className="text-sm text-slate-500">
-                            Informe seu e-mail cadastrado e enviaremos uma{' '}
-                            <span className="font-bold text-charcoal-gray">nova senha</span> para você.
+                            Informe seu e-mail para receber um{' '}
+                            <span className="font-bold text-charcoal-gray">link de recuperação</span>. Sua senha só será alterada após a confirmação.
                           </p>
                         </div>
 
@@ -720,7 +712,7 @@ const Login = () => {
                           {isSendingForgot ? (
                             <><Loader2 className="animate-spin h-4 w-4" /> Enviando...</>
                           ) : (
-                            <><Mail className="h-4 w-4" /> Enviar Nova Senha</>
+                            <><Mail className="h-4 w-4" /> Enviar Link de Recuperação</>
                           )}
                         </Button>
 
@@ -740,13 +732,13 @@ const Login = () => {
                           <CheckCircle2 className="h-8 w-8 text-emerald-500" />
                         </div>
                         <div>
-                          <p className="font-bold text-charcoal-gray text-lg">E-mail enviado!</p>
+                          <p className="font-bold text-charcoal-gray text-lg">Solicitação recebida!</p>
                           <p className="text-sm text-slate-500 mt-1">
-                            Verifique sua caixa de entrada. A nova senha foi enviada para{' '}
-                            <span className="font-bold text-sky-600">{forgotEmail}</span>.
+                            Se houver uma conta elegível para{' '}
+                            <span className="font-bold text-sky-600">{forgotEmail}</span>, você receberá um link para escolher a nova senha.
                           </p>
                         </div>
-                        <p className="text-xs text-slate-400">Não recebeu? Verifique a caixa de spam.</p>
+                        <p className="text-xs text-slate-400">Sua senha não foi alterada. Verifique também a caixa de spam e aguarde um minuto antes de solicitar novamente.</p>
                         <div className="flex flex-col gap-2">
                           <Button
                             variant="outline"

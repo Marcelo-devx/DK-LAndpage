@@ -35,6 +35,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const DashboardSecurity = lazy(() => import("./pages/DashboardSecurity"));
 const AdminLogistics = lazy(() => import("./pages/AdminLogistics"));
 const EmailConfirm = lazy(() => import("./pages/EmailConfirm"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
 
 import MaintenanceScreen from "./components/MaintenanceScreen";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -78,7 +79,7 @@ const AppContent = () => {
 
   const { isGerenteGeral } = useAuth();
   const { pathname } = useLocation();
-  const isAuthRoute = ['/login', '/auth/confirm', '/update-password', '/complete-profile'].includes(pathname);
+  const isAuthRoute = ['/login', '/auth/confirm', '/update-password', '/reset-password', '/complete-profile'].includes(pathname);
   if (settings.maintenanceMode && !isAdmin && !isGerenteGeral && !isAuthRoute) {
     return <MaintenanceScreen />;
   }
@@ -110,6 +111,7 @@ const AppContent = () => {
           <Route path="/login" element={<Login />} />
           <Route path="/complete-profile" element={<CompleteProfilePage />} />
           <Route path="/update-password" element={<UpdatePassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/admin/logistica" element={
             <ProtectedRoute requireAdmin>
               <AdminLogistics />

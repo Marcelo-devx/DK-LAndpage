@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 
 /**
@@ -11,11 +11,12 @@ import { supabase } from '@/integrations/supabase/client';
  */
 const AuthEventHandler = () => {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
-      // Só reagir a eventos úteis — não logar tudo para evitar ruído
-      if (event === 'PASSWORD_RECOVERY') {
+      // O callback de recuperação valida o retorno antes de abrir a tela de senha.
+      if (event === 'PASSWORD_RECOVERY' && pathname !== '/reset-password') {
         try {
           navigate('/update-password');
         } catch (error) {
@@ -30,7 +31,7 @@ const AuthEventHandler = () => {
         try { subscription.unsubscribe(); } catch (e) { /* ignore */ }
       }
     };
-  }, [navigate]);
+  }, [navigate, pathname]);
 
   // Redireciona para a tela de completar cadastro quando o carrinho detecta
   // que o cliente logado ainda não preencheu telefone/endereço.

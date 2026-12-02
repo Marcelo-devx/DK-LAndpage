@@ -123,8 +123,7 @@ const UpdatePassword = () => {
         return;
       }
 
-      // Usa edge function com service role para atualizar senha E limpar
-      // must_change_password atomicamente, evitando loop de redirecionamento
+      // O servidor verifica a identidade, altera a senha e depois libera o perfil.
       const { data: resData, error: changeError } = await supabase.functions.invoke('change-password', {
         body: { password },
       });
@@ -132,8 +131,11 @@ const UpdatePassword = () => {
       if (changeError) {
         dismissToast(toastId);
         setLoading(false);
-        const errMsg = changeError.message || 'Erro ao atualizar senha.';
-        setPasswordError(translateError(errMsg));
+        const details = changeError.context instanceof Response
+          ? await changeError.context.json().catch(() => null)
+          : null;
+        const errMsg = details?.error || 'Erro ao atualizar senha.';
+        setPasswordError(translateError(errMsg, details?.code));
         return;
       }
 
@@ -146,12 +148,16 @@ const UpdatePassword = () => {
         return;
       }
 
-      logger.log('[UpdatePassword] senha atualizada e must_change_password limpo via edge function');
-
       dismissToast(toastId);
+      if ((resData as any)?.profileUpdated === false) {
+        setLoading(false);
+        setPasswordError({ message: 'Sua senha foi alterada, mas não foi possível concluir a atualização do perfil.', hint: 'Tente salvar novamente. Se persistir, entre em contato com o suporte.' });
+        return;
+      }
+      logger.log('[UpdatePassword] senha atualizada e must_change_password limpo via edge function');
       showSuccess('Senha criada com sucesso! Faça login com sua nova senha.');
 
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: 'local' });
 
       // Usa window.location para garantir reload completo e limpar estado do React
       window.location.href = '/login';

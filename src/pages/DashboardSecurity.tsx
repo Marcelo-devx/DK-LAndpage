@@ -46,39 +46,37 @@ const DashboardSecurity = () => {
 
   const allValid = checks.length && checks.upper && checks.number && checks.special && checks.match && checks.notSameAsCurrent;
 
-  const handleSendNewPassword = async () => {
+  const handleSendRecoveryLink = async () => {
+    if (loading) return;
     setLoading(true);
-    const toastId = showLoading('Gerando nova senha...');
+    const toastId = showLoading('Solicitando link de recuperação...');
     try {
       const session = await getSessionWithRetry();
       if (!session?.user?.email) {
-        dismissToast(toastId);
         showError('Sessão expirada. Por favor, faça login novamente.');
         navigate('/login');
         return;
       }
 
-      const email = session.user.email;
-
-      const res = await supabase.functions.invoke('forgot-password', { body: { email } });
-      if (res.error) {
-        showError(res.error.message || 'Erro ao gerar nova senha. Tente novamente.');
-        logger.error('[DashboardSecurity] forgot-password error', res.error);
+      const redirectTo = new URL('/reset-password', window.location.origin).href;
+      const { data, error } = await supabase.functions.invoke('forgot-password', {
+        body: { email: session.user.email, redirectTo },
+      });
+      if (error || data?.error) {
+        let message = data?.error || 'Não foi possível enviar o link. Sua senha não foi alterada.';
+        if (error?.context instanceof Response) {
+          const details = await error.context.json().catch(() => null);
+          message = details?.error || message;
+        }
+        showError(message);
         return;
       }
-
       setSent(true);
-      showSuccess('Nova senha enviada para seu e-mail!');
-
-    } catch (err: any) {
-      dismissToast(undefined as any);
-      if (err.name === 'AbortError') {
-        showError('Tempo excedido ao enviar pedido. Tente novamente.');
-      } else {
-        showError(err.message || 'Erro inesperado. Tente novamente.');
-      }
-      logger.error('[DashboardSecurity] unexpected', err);
+      showSuccess('Se houver uma conta elegível, você receberá um link de recuperação.');
+    } catch {
+      showError('Não foi possível solicitar o link agora. Sua senha não foi alterada.');
     } finally {
+      dismissToast(toastId);
       setLoading(false);
     }
   };
@@ -225,7 +223,7 @@ const DashboardSecurity = () => {
             Segurança da Conta
           </CardTitle>
           <CardDescription className="text-stone-500 mt-1">
-            Solicite uma nova senha aleatória enviada diretamente para o seu e-mail.
+            Receba um link no seu e-mail para escolher uma nova senha com segurança.
           </CardDescription>
         </CardHeader>
 
@@ -235,19 +233,19 @@ const DashboardSecurity = () => {
               <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 flex gap-3 items-start">
                 <KeyRound className="h-5 w-5 text-sky-500 mt-0.5 shrink-0" />
                 <p className="text-sm text-sky-800">
-                  Ao clicar no botão abaixo, geraremos uma <strong>nova senha aleatória</strong> e enviaremos para o seu e-mail cadastrado. Use essa senha para acessar o site.
+                  Enviaremos um <strong>link de recuperação</strong> para o e-mail da sua conta. Sua senha atual continuará funcionando até você confirmar e salvar a nova senha.
                 </p>
               </div>
 
               <Button
-                onClick={handleSendNewPassword}
+                onClick={handleSendRecoveryLink}
                 disabled={loading}
                 className="w-full h-12 uppercase font-black tracking-widest gap-2"
               >
                 {loading ? (
                   <><Loader2 className="h-4 w-4 animate-spin" /> Enviando...</>
                 ) : (
-                  <><Mail className="h-4 w-4" /> Enviar Nova Senha por E-mail</>
+                  <><Mail className="h-4 w-4" /> Enviar Link por E-mail</>
                 )}
               </Button>
 
@@ -339,12 +337,12 @@ const DashboardSecurity = () => {
                 <Mail className="h-8 w-8 text-emerald-500" />
               </div>
               <div>
-                <p className="font-bold text-charcoal-gray text-lg">E-mail enviado!</p>
+                <p className="font-bold text-charcoal-gray text-lg">Solicitação recebida!</p>
                 <p className="text-sm text-stone-500 mt-1">
-                  Verifique sua caixa de entrada. A nova senha foi enviada para o seu e-mail cadastrado.
+                  Se sua conta estiver elegível, você receberá um link no e-mail cadastrado para escolher a nova senha.
                 </p>
               </div>
-              <p className="text-xs text-stone-400">Não recebeu? Verifique a caixa de spam.</p>
+              <p className="text-xs text-stone-400">Sua senha não foi alterada. Verifique o spam e aguarde um minuto antes de solicitar novamente.</p>
               <Button
                 variant="outline"
                 onClick={() => setSent(false)}

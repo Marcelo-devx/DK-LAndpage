@@ -110,8 +110,8 @@ const templates = {
           <p style="color: #64748b; margin-top: 20px;">Ou copie e cole este link no seu navegador:</p>
           <p style="color: #64748b; font-size: 12px; word-break: break-all;">${resetLink}</p>
           
-          <p style="color: #64748b; margin-top: 20px;">Este link expirará em 1 hora.</p>
-          <p class="info">Se você não solicitou esta redefinição, pode ignorar este email.</p>
+          <p style="color: #64748b; margin-top: 20px;">Este link é temporário e só pode ser utilizado uma vez. Se expirar, solicite um novo.</p>
+          <p class="info">Sua senha atual não foi alterada. Se você não solicitou esta redefinição, ignore este email.</p>
         </div>
         <div class="footer">
           <p>© ${new Date().getFullYear()} CLUB DK. Todos os direitos reservados.</p>
@@ -301,7 +301,7 @@ serve(async (req) => {
           emailHtml = templates.otp(code || '')
           break
         case 'password_reset':
-          emailHtml = templates.passwordReset(resetLink || '')
+          emailHtml = templates.passwordReset(String(resetLink || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))
           break
         case 'new_password':
           console.log('[send-email-via-resend] usando template newPassword, senha length:', (newPassword || code || '').length)

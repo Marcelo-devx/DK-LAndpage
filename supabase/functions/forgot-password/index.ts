@@ -1,192 +1,113 @@
-// redeploy: 2026-12-02T12:22:53.761Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
+import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 // @ts-ignore
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { verifyTurnstile } from '../_shared/turnstile.ts';
 
-declare const Deno: any;
+declare const Deno: { env: { get: (name: string) => string | undefined } };
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-}
-
-// Retry com backoff para chamadas fetch internas (ex: send-email-via-resend em cold start)
-const fetchWithRetry = async (url: string, options: RequestInit, maxAttempts = 3, baseDelayMs = 1500): Promise<Response> => {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const res = await fetch(url, options);
-      // 404 = função em cold start / ainda não deployada — retenta
-      if (res.status === 404 && attempt < maxAttempts) {
-        console.warn(`[forgot-password] fetchWithRetry tentativa ${attempt}/${maxAttempts} retornou 404, aguardando ${baseDelayMs * attempt}ms...`);
-        await new Promise(r => setTimeout(r, baseDelayMs * attempt));
-        continue;
-      }
-      return res;
-    } catch (err) {
-      lastError = err;
-      console.warn(`[forgot-password] fetchWithRetry tentativa ${attempt}/${maxAttempts} exception:`, err);
-      if (attempt < maxAttempts) {
-        await new Promise(r => setTimeout(r, baseDelayMs * attempt));
-      }
-    }
-  }
-  throw lastError ?? new Error('fetchWithRetry: todas as tentativas falharam');
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+});
+const accepted = () => json({ success: true, message: 'Se houver uma conta elegível, você receberá um link para redefinir a senha.' });
 
-// Gera senha temporária APENAS com letras e números (sem símbolos especiais)
-const generatePassword = (): string => {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghjkmnpqrstuvwxyz';
-  const numbers = '23456789';
-  const all = upper + lower + numbers;
-
-  let pwd = '';
-  pwd += upper[Math.floor(Math.random() * upper.length)];
-  pwd += lower[Math.floor(Math.random() * lower.length)];
-  pwd += numbers[Math.floor(Math.random() * numbers.length)];
-  for (let i = 3; i < 10; i++) {
-    pwd += all[Math.floor(Math.random() * all.length)];
-  }
-  return pwd.split('').sort(() => Math.random() - 0.5).join('');
-}
-
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { status: 200, headers: corsHeaders });
-  }
-  if (req.method !== 'POST') {
-    return new Response('Method not allowed', { status: 405, headers: corsHeaders });
-  }
+serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  let ownRequest = false;
 
   try {
-    const { email, captchaToken } = await req.json();
+    const { email, captchaToken, redirectTo } = await req.json();
     if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      return new Response(JSON.stringify({ error: 'Email inválido' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return json({ error: 'E-mail inválido.' }, 400);
     }
+    let callback: URL;
     try {
-      await verifyTurnstile(captchaToken, 'forgot_password', 'forgot-password');
-    } catch (error) {
-      return new Response(JSON.stringify({ error: (error as Error).message }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      if (typeof redirectTo !== 'string' || redirectTo.length > 2048) throw new Error('Invalid callback');
+      callback = new URL(redirectTo);
+      if (!['https:', 'http:'].includes(callback.protocol) || callback.username || callback.password ||
+          callback.pathname !== '/reset-password' || callback.search || callback.hash) throw new Error('Invalid callback');
+    } catch {
+      return json({ error: 'URL de recuperação inválida.' }, 400);
     }
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+    if (!supabaseUrl || !serviceRoleKey || !anonKey) {
+      console.error('[forgot-password] Server configuration missing');
+      return json({ error: 'Recuperação temporariamente indisponível.' }, 503);
+    }
+    const cleanEmail = email.trim().toLowerCase();
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.error('[forgot-password] Missing env vars');
-      return new Response(JSON.stringify({ error: 'Server not configured' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    if (captchaToken) {
+      try {
+        await verifyTurnstile(captchaToken, 'forgot_password', 'forgot-password');
+      } catch {
+        return json({ error: 'Captcha obrigatório, inválido ou expirado. Faça a verificação novamente.' }, 400);
+      }
+    } else {
+      // Sem CAPTCHA, somente uma sessão verificada pode solicitar para o próprio e-mail.
+      const match = req.headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i);
+      if (!match) return json({ error: 'Conclua a verificação de segurança.' }, 401);
+      const userClient = createClient(supabaseUrl, anonKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
       });
+      const { data: { user }, error } = await userClient.auth.getUser(match[1]);
+      if (error || !user?.email || user.email.toLowerCase() !== cleanEmail) {
+        return json({ error: 'Conclua a verificação de segurança ou entre novamente na sua conta.' }, 401);
+      }
+      ownRequest = true;
     }
 
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    const admin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+    const { data: userId, error: lookupError } = await admin.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
+    if (lookupError) throw new Error('Account lookup unavailable');
+    if (!userId) return accepted();
 
-    const cleanEmail = email.toLowerCase().trim();
-    console.log('[forgot-password] buscando usuário com email:', cleanEmail);
+    const [{ data: profile, error: profileError }, { data: blocked, error: blockedError }] = await Promise.all([
+      admin.from('profiles').select('is_blocked').eq('id', userId).maybeSingle(),
+      admin.from('security_blocked_accounts').select('user_id').eq('user_id', userId).maybeSingle(),
+    ]);
+    if (profileError || blockedError) throw new Error('Eligibility check unavailable');
+    if (!profile || profile.is_blocked || blocked) return accepted();
 
-    const { data: userId, error: userIdError } = await supabase.rpc('get_auth_user_id_by_email', {
-      p_email: cleanEmail,
+    const { data: claimed, error: claimError } = await admin.rpc('claim_password_recovery_request', { p_user_id: userId });
+    if (claimError) throw new Error('Recovery cooldown unavailable');
+    if (!claimed) return accepted();
+
+    const { data: link, error: linkError } = await admin.auth.admin.generateLink({
+      type: 'recovery', email: cleanEmail, options: { redirectTo: callback.href },
     });
-
-    if (userIdError || !userId) {
-      console.log('[forgot-password] usuário não encontrado para email:', cleanEmail, userIdError);
-      return new Response(
-        JSON.stringify({ error: 'Nenhuma conta encontrada com este e-mail. Verifique o endereço digitado.' }),
-        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+    if (linkError || !link.properties?.action_link) throw new Error('Recovery link generation failed');
+    const actionLink = new URL(link.properties.action_link);
+    // O Auth valida a allowlist de redirects. Não enviar links que caiam no Site URL de fallback.
+    if (actionLink.origin !== new URL(supabaseUrl).origin ||
+        actionLink.pathname !== '/auth/v1/verify' ||
+        actionLink.searchParams.get('type') !== 'recovery' ||
+        actionLink.searchParams.get('redirect_to') !== callback.href) {
+      console.error('[forgot-password] Recovery callback not accepted by Auth');
+      return ownRequest ? json({ error: 'O endereço de recuperação desta loja precisa ser autorizado no Supabase.' }, 503) : accepted();
     }
 
-    console.log('[forgot-password] usuário encontrado, id:', userId);
-
-    const newPassword = generatePassword();
-    console.log('[forgot-password] nova senha gerada (length):', newPassword.length);
-
-    const updateRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${serviceRoleKey}`,
-        'apikey': serviceRoleKey,
-      },
-      body: JSON.stringify({ password: newPassword }),
+    const { data: sent, error: sendError } = await admin.functions.invoke('send-email-via-resend', {
+      body: { to: cleanEmail, subject: 'Redefinir sua senha - DKCWB', type: 'password_reset', resetLink: actionLink.href },
     });
-
-    if (!updateRes.ok) {
-      const errBody = await updateRes.json().catch(() => ({}));
-      console.error('[forgot-password] REST API updateUser error', updateRes.status, errBody);
-      return new Response(JSON.stringify({ error: 'Erro ao atualizar a senha do usuário' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    console.log('[forgot-password] senha atualizada para user:', userId);
-
-    const { error: profileError } = await supabase
-      .from('profiles')
-      .update({ must_change_password: true })
-      .eq('id', userId);
-
-    if (profileError) {
-      console.warn('[forgot-password] failed to set must_change_password flag:', profileError);
-    } else {
-      console.log('[forgot-password] must_change_password=true setado para user:', userId);
-    }
-
-    // Envia e-mail com retry automático (send-email-via-resend pode estar em cold start)
-    const emailPayload = {
-      to: cleanEmail,
-      subject: 'Sua nova senha temporária - DKCWB',
-      type: 'new_password',
-      newPassword,
-    };
-    console.log('[forgot-password] enviando e-mail de recuperação');
-    const sendResp = await fetchWithRetry(
-      `${supabaseUrl}/functions/v1/send-email-via-resend`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${serviceRoleKey}`,
-          'apikey': serviceRoleKey,
-        },
-        body: JSON.stringify(emailPayload),
-      }
-    );
-
-    const sendData = await sendResp.json().catch(() => ({}));
-    if (!sendResp.ok) {
-      console.error('[forgot-password] send-email error', sendResp.status, JSON.stringify(sendData));
-      return new Response(JSON.stringify({ error: 'Senha atualizada, mas erro ao enviar e-mail. Tente novamente.' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    console.log('[forgot-password] senha redefinida e e-mail enviado para', cleanEmail);
-    return new Response(JSON.stringify({ success: true }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-
-  } catch (err: any) {
-    console.error('[forgot-password] unexpected error:', err?.message || err);
-    return new Response(JSON.stringify({ error: err.message || 'Erro interno' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    if (sendError || sent?.error || sent?.success !== true) throw new Error('Recovery email delivery failed');
+    console.log('[forgot-password] Recovery link delivered; password unchanged');
+    return accepted();
+  } catch {
+    // Falhas de entrega também não revelam contas em solicitações públicas.
+    console.error('[forgot-password] Recovery request could not be completed');
+    return ownRequest
+      ? json({ error: 'Não foi possível enviar o link agora. Sua senha não foi alterada. Aguarde um minuto e tente novamente.' }, 503)
+      : accepted();
   }
-})
+});

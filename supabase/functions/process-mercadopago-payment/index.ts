@@ -31,6 +31,16 @@ serve(async (req) => {
 
   console.log(`[process-mercadopago-payment][${requestId}] ${req.method} ${req.url}`)
 
+  // Suspensão temporária: não acessar a API de pagamentos enquanto o cartão estiver em manutenção.
+  if (req.method !== 'OPTIONS') {
+    console.warn('[process-mercadopago-payment] New card payment blocked for maintenance');
+    return new Response(JSON.stringify({
+      success: false,
+      code: 'card_payment_maintenance',
+      error: 'Pagamento com cartão em manutenção. Finalize seu pedido com Pix.',
+    }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
   try {
     // @ts-ignore
     const MP_TOKEN = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN') as string;

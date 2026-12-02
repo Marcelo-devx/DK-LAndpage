@@ -16,6 +16,16 @@ serve(async (req) => {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
 
+  // Bloqueia também a criação de links de pagamento e as novas tentativas de pedidos antigos.
+  if (req.method !== 'OPTIONS') {
+    console.warn('[create-mercadopago-preference] New card payment blocked for maintenance');
+    return new Response(JSON.stringify({
+      success: false,
+      code: 'card_payment_maintenance',
+      error: 'Pagamento com cartão em manutenção. Finalize seu pedido com Pix.',
+    }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
   try {
     // @ts-ignore
     const SUPABASE_URL = Deno.env.get('SUPABASE_URL') as string;

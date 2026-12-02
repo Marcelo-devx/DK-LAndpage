@@ -152,7 +152,7 @@ const CheckoutPage = () => {
   const [isCouponsModalOpen, setIsCouponsModalOpen] = useState(false);
   const [userPoints, setUserPoints] = useState<number | null>(null);
   const [isFetchingCep, setIsFetchingCep] = useState(false);
-  const [isCreditCardEnabled, setIsCreditCardEnabled] = useState(false);
+  const isCreditCardEnabled = false;
   const [isVip, setIsVip] = useState(false);
   const [deliveryType, setDeliveryType] = useState<'local' | 'correios' | null>(null);
   const [shippingCost, setShippingCost] = useState<number>(0);
@@ -192,6 +192,7 @@ const CheckoutPage = () => {
 
   const { register, handleSubmit, setValue, getValues, watch, trigger, formState: { errors } } = useForm<CheckoutFormData>({
     resolver: zodResolver(checkoutSchema),
+    defaultValues: { payment_method: 'pix' },
   });
 
   const paymentMethod = watch('payment_method');
@@ -521,11 +522,10 @@ const CheckoutPage = () => {
 
     const profile = profileRes.data;
     if (profile && isMountedRef.current) {
-      setIsCreditCardEnabled(profile.is_credit_card_enabled);
       setIsVip(!!profile.is_vip);
       isVipRef.current = !!profile.is_vip;
       if (profile.loyalty_tiers) { setTierName(profile.loyalty_tiers.name); setTierBenefits(profile.loyalty_tiers.benefits || []); }
-      setValue('payment_method', profile.is_credit_card_enabled ? 'mercadopago' : 'pix');
+      setValue('payment_method', 'pix');
       const fields: (keyof CheckoutFormData)[] = ['email', 'first_name', 'last_name', 'phone', 'cep', 'street', 'number', 'neighborhood', 'city', 'state', 'complement', 'cpf_cnpj'];
       const svOpts = { shouldValidate: true, shouldDirty: true, shouldTouch: true } as const;
       fields.forEach(f => {
@@ -673,7 +673,7 @@ const CheckoutPage = () => {
       try {
         // ── Restaurar estado do formulário MP após recarregamento ──────────────
         const savedOrderId = sessionStorage.getItem('mp_pending_order_id');
-        if (savedOrderId) {
+        if (savedOrderId && isCreditCardEnabled) {
           const restoredId = Number(savedOrderId);
           if (restoredId && Number.isFinite(restoredId)) {
             setPendingOrderId(restoredId);
@@ -1048,6 +1048,10 @@ const CheckoutPage = () => {
   };
 
   const handlePrepareCardPayment = async (data: CheckoutFormData) => {
+    if (!isCreditCardEnabled) {
+      showError('Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
+      return;
+    }
     const cartItems = getLocalCart();
     if (cartItems.length === 0) {
       showError('Seu carrinho está vazio. Adicione produtos antes de finalizar o pedido.');
@@ -1164,6 +1168,9 @@ const CheckoutPage = () => {
   };
 
   const handleMpCardSubmit = useCallback(async (cardBrickResult: any) => {
+    if (!isCreditCardEnabled) {
+      throw new Error('Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
+    }
     if (!pendingOrderIdRef.current) { showError("Pedido não encontrado. Tente novamente."); return; }
 
     const currentOrderId = pendingOrderIdRef.current;
@@ -1819,12 +1826,12 @@ const CheckoutPage = () => {
           <div className="grid grid-cols-2 gap-3">
             <Button
               type="button"
-              onClick={() => setValue('payment_method', 'mercadopago')}
-              disabled={!isCreditCardEnabled || !isAddressComplete}
-              className={cn("h-16 flex-col gap-1 rounded-xl border", paymentMethod === 'mercadopago' ? "bg-sky-500 text-white border-sky-400" : "bg-stone-50 text-slate-500")}
+              disabled
+              className="h-16 flex-col gap-1 rounded-xl border border-stone-200 bg-stone-100 text-slate-500 disabled:opacity-70"
             >
               <CreditCard className="h-4 w-4" />
               <span className="text-[9px] uppercase font-black">Cartão</span>
+              <span className="text-[9px] font-bold text-amber-700">Em manutenção</span>
             </Button>
             <Button
               type="button"
@@ -1837,14 +1844,13 @@ const CheckoutPage = () => {
             </Button>
           </div>
 
-          {paymentMethod === 'mercadopago' && (
-            <div className="bg-sky-50 border border-sky-100 rounded-xl p-4 flex items-start gap-3">
-              <CreditCard className="h-4 w-4 text-sky-600 mt-0.5 shrink-0" />
-              <p className="text-xs text-sky-700 font-medium">
-                Você será direcionado para um formulário seguro do Mercado Pago para inserir os dados do cartão. Parcelamento em até 12x disponível.
-              </p>
-            </div>
-          )}
+          <Alert className="border-amber-200 bg-amber-50 text-amber-800">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle className="text-sm font-bold">Cartão de crédito em manutenção</AlertTitle>
+            <AlertDescription className="text-xs">
+              O pagamento com cartão está temporariamente indisponível. Finalize seu pedido com Pix pelo WhatsApp.
+            </AlertDescription>
+          </Alert>
         </div>
 
         {/* Botões de submit — visíveis apenas no desktop */}

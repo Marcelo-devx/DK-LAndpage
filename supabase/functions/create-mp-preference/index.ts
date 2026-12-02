@@ -16,6 +16,16 @@ serve(async (req) => {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
 
+  // Suspende a rota alternativa para impedir contorno do bloqueio de cartão no checkout.
+  if (req.method !== 'OPTIONS') {
+    console.warn('[create-mp-preference] New card payment blocked for maintenance');
+    return new Response(JSON.stringify({
+      success: false,
+      code: 'card_payment_maintenance',
+      error: 'Pagamento com cartão em manutenção. Finalize seu pedido com Pix.',
+    }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
   try {
     const { order_id, back_url } = await req.json();
 

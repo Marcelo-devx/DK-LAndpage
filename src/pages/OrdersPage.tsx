@@ -9,7 +9,6 @@ import { Button } from '@/components/ui/button';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import ReviewModal from '@/components/ReviewModal';
-import { showLoading, dismissToast, showError } from '@/utils/toast';
 import { cn } from '@/lib/utils';
 import OrderTimer from '@/components/OrderTimer';
 import { formatVariantResistance } from '@/lib/variant-resistance';
@@ -211,24 +210,6 @@ const OrdersPage = () => {
     setLoading(true);
     fetchOrders();
   }, [fetchOrders]);
-
-  const handlePayWithMP = async (order: Order) => {
-    const toastId = showLoading("Iniciando pagamento...");
-    try {
-      const { data, error } = await supabase.functions.invoke('create-mercadopago-preference', {
-        body: { 
-            shipping_address: order.shipping_address, 
-            order_id: order.id, 
-            total_price: order.total_price,
-            origin: window.location.origin // IMPORTANTE: Passando a URL do site
-        },
-      });
-      if (error) throw error;
-      window.open(data.init_point, '_blank');
-    } catch (e: any) {
-      showError("Não foi possível iniciar o pagamento com cartão.");
-    } finally { dismissToast(toastId); }
-  };
 
   if (loading) return <div className="flex justify-center items-center h-screen"><Loader2 className="h-8 w-8 animate-spin text-sky-400" /></div>;
 
@@ -445,9 +426,14 @@ const OrdersPage = () => {
                             <h4 className="text-[10px] font-extrabold text-stone-400 uppercase tracking-widest">Ação Requerida</h4>
                             <div className="grid grid-cols-1 gap-3">
                               {!isPix ? (
-                                <Button onClick={() => handlePayWithMP(order)} className="w-full bg-sky-500 hover:bg-sky-400 text-white font-bold uppercase tracking-widest h-14 rounded-xl shadow-lg">
-                                  <CreditCard className="mr-2 h-5 w-5" /> Pagar com Cartão
-                                </Button>
+                                <div className="space-y-2">
+                                  <Button disabled className="w-full bg-stone-100 text-slate-500 font-bold uppercase tracking-widest h-14 rounded-xl">
+                                    <CreditCard className="mr-2 h-5 w-5" /> Cartão em manutenção
+                                  </Button>
+                                  <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                                    Novos pagamentos com cartão estão temporariamente indisponíveis. Entre em contato pelo WhatsApp para orientação sobre este pedido.
+                                  </p>
+                                </div>
                               ) : (
                                 <div className="bg-emerald-50 border border-emerald-100 p-4 rounded-xl flex items-start gap-3">
                                     <MessageSquare className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />

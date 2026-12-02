@@ -178,7 +178,7 @@ const Login = () => {
   const captchaWidget = (
     <TurnstileCaptcha
       key={`${view}-${codeSent}-${forgotSent}-${captchaVersion}`}
-      action={view === 'sign_up' ? (codeSent ? 'signup_verify' : 'signup_send') : view}
+      action={view === 'sign_up' ? 'signup_send' : view}
       onToken={setCaptchaToken}
     />
   );
@@ -316,7 +316,7 @@ const Login = () => {
     setIsSendingCode(true);
     try {
       const gen = await supabase.functions.invoke('generate-token', {
-        body: { email, captchaToken, captchaAction: codeSent ? 'signup_verify' : 'signup_send' },
+        body: { email, captchaToken, captchaAction: 'signup_send' },
       });
       if ((gen.data as any)?.already_exists) {
         setEmailAlreadyExists(true);
@@ -352,15 +352,11 @@ const Login = () => {
       return;
     }
     if (isVerifying || isSendingCode) return;
-    if (!captchaToken) {
-      setSignUpError({ message: 'Conclua a verificação de segurança.' });
-      return;
-    }
     setIsVerifying(true);
     try {
       const email = emailForSignup.trim().toLowerCase();
       const createRes = await supabase.functions.invoke('create-user', {
-        body: { email, code: cleanOtp, captchaToken },
+        body: { email, code: cleanOtp },
       });
       if (createRes.error || !(createRes.data as any)?.success) {
         let errMsg = (createRes.data as any)?.error || createRes.error?.message || 'Erro ao criar conta';
@@ -387,7 +383,6 @@ const Login = () => {
     } catch (err: any) {
       setSignUpError(translateAuthError(err?.message || 'Erro ao verificar código'));
     } finally {
-      resetCaptcha();
       setIsVerifying(false);
     }
   };
@@ -642,12 +637,11 @@ const Login = () => {
                         {signUpError && <ErrorAlert message={signUpError.message} hint={signUpError.hint} />}
 
                         <OtpInput value={otp} onChange={(v) => { setOtp(v); setSignUpError(null); }} />
-                        {captchaWidget}
 
                         <Button
                           onClick={verifyCode}
                           className="h-12 uppercase font-black tracking-widest w-full"
-                          disabled={isVerifying || isSendingCode || !captchaToken || otp.replace(/\s/g, '').length < 6}
+                          disabled={isVerifying || isSendingCode || otp.replace(/\s/g, '').length < 6}
                         >
                           {isVerifying ? (
                             <><Loader2 className="animate-spin h-4 w-4 mr-2" /> Verificando...</>
@@ -666,8 +660,8 @@ const Login = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={sendCode}
-                            disabled={isSendingCode || isVerifying || !captchaToken || resendCooldown > 0}
+                            onClick={() => { setCodeSent(false); setOtp(''); setSignUpError(null); resetCaptcha(); }}
+                            disabled={isSendingCode || isVerifying || resendCooldown > 0}
                             className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-sky-500 transition-colors disabled:opacity-40 flex items-center gap-1"
                           >
                             <RefreshCw className="h-3 w-3" />

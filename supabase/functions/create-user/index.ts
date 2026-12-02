@@ -2,7 +2,6 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
-import { verifyTurnstile } from '../_shared/turnstile.ts';
 
 declare const Deno: any;
 const corsHeaders = {
@@ -18,27 +17,22 @@ serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   try {
-    const { email, code, captchaToken } = await req.json();
+    const { email, code } = await req.json();
     if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
       return json({ error: 'Email ou código inválido' }, 400);
-    }
-    try {
-      await verifyTurnstile(captchaToken, 'signup_verify', 'create-user');
-    } catch (error) {
-      return json({ error: (error as Error).message }, 400);
     }
     const supabase = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'), {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     const cleanEmail = email.trim().toLowerCase();
 
-    // Consumo atômico: a mesma prova não pode criar/autenticar duas contas em chamadas concorrentes.
-    const { data: consumed, error: tokenError } = await supabase.from('email_links')
-      .update({ used: true }).eq('email', cleanEmail).eq('type', 'signup_otp')
-      .eq('token', code).eq('used', false).gt('expires_at', new Date().toISOString())
-      .select('id');
+    // A confirmação não exige outro CAPTCHA: o código é limitado a cinco tentativas e consumido atomicamente.
+    const { data: consumed, error: tokenError } = await supabase.rpc('consume_signup_code', {
+      p_email: cleanEmail, p_code: code,
+    });
     if (tokenError) throw tokenError;
-    if (!consumed?.length) return json({ error: 'Código incorreto, expirado ou já utilizado.' }, 400);
+    if (consumed?.status === 'limited') return json({ error: 'Código bloqueado após muitas tentativas. Solicite um novo código.' }, 429);
+    if (consumed?.status !== 'valid') return json({ error: 'Código incorreto, expirado ou já utilizado.' }, 400);
 
     const { data: existingId, error: lookupError } = await supabase.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
     if (lookupError) throw lookupError;
@@ -52,7 +46,7 @@ serve(async (req: Request) => {
     if (createError) {
       console.error('[create-user] Account creation failed', { message: createError.message, status: createError.status, code: createError.code });
       const { error: restoreError } = await supabase.from('email_links')
-        .update({ used: false }).in('id', consumed.map((token: { id: string }) => token.id))
+        .update({ used: false }).eq('id', consumed.token_id)
         .gt('expires_at', new Date().toISOString());
       if (restoreError) console.error('[create-user] Failed to restore signup code', { message: restoreError.message });
       return json({ error: 'Erro ao criar conta. Tente novamente.' }, 500);
@@ -61,7 +55,7 @@ serve(async (req: Request) => {
       .update({ must_change_password: true }).eq('id', created.user.id);
     if (profileError) throw profileError;
 
-    // A sessão é emitida só depois de verificar CAPTCHA e posse do e-mail na mesma requisição.
+    // A sessão só é emitida após comprovar a posse do e-mail com um código válido.
     const { data: link, error: linkError } = await supabase.auth.admin.generateLink({
       type: 'magiclink', email: cleanEmail,
     });

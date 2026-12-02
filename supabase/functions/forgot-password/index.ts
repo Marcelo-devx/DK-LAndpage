@@ -93,7 +93,26 @@ serve(async (req: Request) => {
         actionLink.pathname !== '/auth/v1/verify' ||
         actionLink.searchParams.get('type') !== 'recovery' ||
         actionLink.searchParams.get('redirect_to') !== callback.href) {
-      console.error('[forgot-password] Recovery callback not accepted by Auth');
+      let returnedCallbackOrigin: string | null = null;
+      let returnedCallbackPath: string | null = null;
+      try {
+        const returnedCallback = new URL(actionLink.searchParams.get('redirect_to') || '');
+        returnedCallbackOrigin = returnedCallback.origin;
+        returnedCallbackPath = returnedCallback.pathname;
+      } catch { /* Callback ausente ou inválido; não registrar seu conteúdo. */ }
+      console.error('[forgot-password] Recovery callback not accepted by Auth', {
+        authOriginMatches: actionLink.origin === new URL(supabaseUrl).origin,
+        actionPathMatches: actionLink.pathname === '/auth/v1/verify',
+        recoveryTypeMatches: actionLink.searchParams.get('type') === 'recovery',
+        callbackMatches: actionLink.searchParams.get('redirect_to') === callback.href,
+        expectedAuthOrigin: new URL(supabaseUrl).origin,
+        returnedAuthOrigin: actionLink.origin,
+        returnedActionPath: actionLink.pathname,
+        requestedCallbackOrigin: callback.origin,
+        requestedCallbackPath: callback.pathname,
+        returnedCallbackOrigin,
+        returnedCallbackPath,
+      });
       return ownRequest ? json({ error: 'O endereço de recuperação desta loja precisa ser autorizado no Supabase.' }, 503) : accepted();
     }
 

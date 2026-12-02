@@ -1,9 +1,9 @@
 declare const Deno: { env: { get: (name: string) => string | undefined } };
 
 export async function verifyTurnstile(token: unknown, action: string, functionName: string): Promise<void> {
-  const secret = Deno.env.get('TURNSTILE_SECRET_KEY');
+  const secret = Deno.env.get('Cloudflare_Turnstile');
   if (!secret) {
-    console.error(`[${functionName}] TURNSTILE_SECRET_KEY not configured`);
+    console.error(`[${functionName}] Cloudflare_Turnstile not configured`);
     throw new Error('Turnstile not configured');
   }
   if (typeof token !== 'string' || !token || token.length > 2048) {

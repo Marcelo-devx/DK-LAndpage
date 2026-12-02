@@ -1,103 +1,75 @@
-// redeploy: 2026-12-02T12:22:53.761Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
-
+import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 // @ts-ignore
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { verifyTurnstile } from '../_shared/turnstile.ts';
 
 declare const Deno: any;
-
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
+  status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+});
 
-// Esta função é pública — verify_jwt=false configurado em config.toml
 serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { status: 200, headers: corsHeaders });
-  }
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error("[generate-token] missing env vars");
-    return new Response(
-      JSON.stringify({ success: false, error: "Server misconfigured" }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  }
-
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   try {
-    let body: any = {};
+    const { email, captchaToken, captchaAction } = await req.json();
+    if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return json({ error: 'Email inválido' }, 400);
+    }
+    if (captchaAction !== 'signup_send' && captchaAction !== 'signup_verify') {
+      return json({ error: 'Captcha inválido' }, 400);
+    }
     try {
-      body = await req.json();
-    } catch {
-      body = {};
+      await verifyTurnstile(captchaToken, captchaAction, 'generate-token');
+    } catch (error) {
+      return json({ error: (error as Error).message }, 400);
     }
-
-    const { email, type = "signup_otp", expires_in_seconds = 600 } = body;
-
-    if (!email) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Email é obrigatório" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     const supabase = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-
     const cleanEmail = email.trim().toLowerCase();
+    const { data: exists, error: existsError } = await supabase.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
+    if (existsError) throw existsError;
+    if (exists) return json({ already_exists: true });
 
-    console.log("[generate-token] request received for email:", cleanEmail, "type:", type);
+    const { data: recent, error: recentError } = await supabase.from('email_links')
+      .select('id').eq('email', cleanEmail).eq('type', 'signup_otp')
+      .gte('created_at', new Date(Date.now() - 60000).toISOString()).limit(1);
+    if (recentError) throw recentError;
+    if (recent?.length) return json({ error: 'Too many requests. Aguarde um minuto.' }, 429);
 
-    // Invalida tokens anteriores não usados para este email/tipo
-    const { error: invalidateError } = await supabase
-      .from("email_links")
-      .update({ used: true })
-      .eq("email", cleanEmail)
-      .eq("type", type)
-      .eq("used", false);
-
-    if (invalidateError) {
-      console.error("[generate-token] error invalidating old tokens:", invalidateError);
-    }
-
-    // Gera código de 6 dígitos
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + expires_in_seconds * 1000).toISOString();
-
-    const { error: insertError } = await supabase.from("email_links").insert({
-      email: cleanEmail,
-      token: code,
-      type,
-      used: false,
-      expires_at: expiresAt,
+    const { error: invalidateError } = await supabase.from('email_links').update({ used: true })
+      .eq('email', cleanEmail).eq('type', 'signup_otp').eq('used', false);
+    if (invalidateError) throw invalidateError;
+    const random = crypto.getRandomValues(new Uint32Array(1))[0];
+    const code = String(100000 + random % 900000);
+    const { error: insertError } = await supabase.from('email_links').insert({
+      email: cleanEmail, token: code, type: 'signup_otp', used: false,
+      expires_at: new Date(Date.now() + 600000).toISOString(),
     });
+    if (insertError) throw insertError;
 
-    if (insertError) {
-      console.error("[generate-token] error inserting token:", insertError);
-      return new Response(
-        JSON.stringify({ success: false, error: "Erro ao gerar código" }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    // O código nunca é retornado ao navegador; somente o destinatário recebe a prova de acesso ao e-mail.
+    const { data: sent, error: sendError } = await supabase.functions.invoke('send-email-via-resend', {
+      body: { to: cleanEmail, subject: 'Seu código de verificação - DKCWB', type: 'otp', code },
+    });
+    if (sendError || sent?.error) {
+      await supabase.from('email_links').delete().eq('email', cleanEmail).eq('type', 'signup_otp').eq('token', code);
+      console.error('[generate-token] Email delivery failed');
+      return json({ error: 'Erro ao enviar e-mail. Tente novamente.' }, 502);
     }
-
-    console.log("[generate-token] code generated successfully for", cleanEmail, type);
-
-    return new Response(
-      JSON.stringify({ success: true, code }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  } catch (err: any) {
-    console.error("[generate-token] unexpected error:", err?.message || err);
-    return new Response(
-      JSON.stringify({ success: false, error: "Erro interno ao gerar código" }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    console.log('[generate-token] Signup verification email sent');
+    return json({ success: true });
+  } catch (error) {
+    console.error('[generate-token] Request failed', { message: (error as Error).message });
+    return json({ error: 'Erro ao enviar código' }, 500);
   }
 });

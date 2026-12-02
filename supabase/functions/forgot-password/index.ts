@@ -3,6 +3,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
+import { verifyTurnstile } from '../_shared/turnstile.ts';
 
 declare const Deno: any;
 
@@ -57,11 +58,22 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
+  if (req.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers: corsHeaders });
+  }
 
   try {
-    const { email } = await req.json();
-    if (!email) {
-      return new Response(JSON.stringify({ error: 'email required' }), {
+    const { email, captchaToken } = await req.json();
+    if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return new Response(JSON.stringify({ error: 'Email inválido' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    try {
+      await verifyTurnstile(captchaToken, 'forgot_password', 'forgot-password');
+    } catch (error) {
+      return new Response(JSON.stringify({ error: (error as Error).message }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -141,7 +153,7 @@ serve(async (req) => {
       type: 'new_password',
       newPassword,
     };
-    console.log('[forgot-password] payload do email:', JSON.stringify({ to: cleanEmail, type: 'new_password', newPasswordLength: newPassword.length, newPasswordFirst3: newPassword.substring(0, 3) }));
+    console.log('[forgot-password] enviando e-mail de recuperação');
     const sendResp = await fetchWithRetry(
       `${supabaseUrl}/functions/v1/send-email-via-resend`,
       {

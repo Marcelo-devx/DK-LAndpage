@@ -12,8 +12,8 @@ import { showSuccess } from '@/utils/toast';
 import OtpInput from '@/components/OtpInput';
 import { logger } from '@/lib/logger';
 import { cn } from '@/lib/utils';
-import { invokePublic } from '@/lib/invokePublic';
 import { isProfileComplete as profileIsComplete } from '@/lib/profileUtils';
+import TurnstileCaptcha from '@/components/TurnstileCaptcha';
 
 type CustomView = 'sign_in' | 'sign_up' | 'forgot_password';
 
@@ -21,6 +21,12 @@ type CustomView = 'sign_in' | 'sign_up' | 'forgot_password';
 const translateAuthError = (error: string): { message: string; hint?: string } => {
   const e = error.toLowerCase();
 
+  if (e.includes('captcha') || e.includes('turnstile')) {
+    return {
+      message: e.includes('not configured') ? 'Proteção de segurança ainda não configurada no servidor.' : 'Verificação de segurança inválida ou expirada.',
+      hint: e.includes('not configured') ? 'Entre em contato com o suporte para concluir a configuração.' : 'Conclua a verificação de segurança novamente e tente outra vez.',
+    };
+  }
   if (e.includes('invalid login credentials') || e.includes('invalid credentials')) {
     return {
       message: 'E-mail ou senha incorretos.',
@@ -163,6 +169,19 @@ const Login = () => {
   const [isSendingForgot, setIsSendingForgot] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
   const [forgotError, setForgotError] = useState<{ message: string; hint?: string } | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaVersion, setCaptchaVersion] = useState(0);
+  const resetCaptcha = () => {
+    setCaptchaToken(null);
+    setCaptchaVersion((version) => version + 1);
+  };
+  const captchaWidget = (
+    <TurnstileCaptcha
+      key={`${view}-${codeSent}-${forgotSent}-${captchaVersion}`}
+      action={view === 'sign_up' ? (codeSent ? 'signup_verify' : 'signup_send') : view}
+      onToken={setCaptchaToken}
+    />
+  );
 
   // ── redirectAfterLogin — extracted as useCallback so it can be called directly ──
   const redirectAfterLogin = useCallback(async (session: any) => {
@@ -243,9 +262,14 @@ const Login = () => {
       return;
     }
 
+    if (isSigningIn) return;
+    if (!captchaToken) {
+      setSignInError({ message: 'Conclua a verificação de segurança.' });
+      return;
+    }
     setIsSigningIn(true);
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password, options: { captchaToken } });
       if (error) {
         setSignInError(translateAuthError(error.message));
       } else if (data.session) {
@@ -254,6 +278,7 @@ const Login = () => {
     } catch (err: any) {
       setSignInError(translateAuthError(err?.message || 'Erro desconhecido'));
     } finally {
+      resetCaptcha();
       setIsSigningIn(false);
     }
   };
@@ -283,60 +308,37 @@ const Login = () => {
       return;
     }
 
+    if (isSendingCode || isVerifying || resendCooldown > 0) return;
+    if (!captchaToken) {
+      setSignUpError({ message: 'Conclua a verificação de segurança.' });
+      return;
+    }
     setIsSendingCode(true);
     try {
-      // ── VERIFICAÇÃO: email já cadastrado? (via RPC para contornar RLS) ──
-      const { data: emailExists, error: rpcError } = await supabase
-        .rpc('check_email_exists', { email_input: email });
-
-      if (!rpcError && emailExists === true) {
+      const gen = await supabase.functions.invoke('generate-token', {
+        body: { email, captchaToken, captchaAction: codeSent ? 'signup_verify' : 'signup_send' },
+      });
+      if ((gen.data as any)?.already_exists) {
         setEmailAlreadyExists(true);
         return;
       }
-
-      const gen = await invokePublic('generate-token', {
-        body: { email, type: 'signup_otp', expires_in_seconds: 60 * 10 },
-        maxAttempts: 3,
-        baseDelayMs: 1500,
-      });
-
-      if (gen.error || !(gen.data as any)?.code) {
-        const errMsg = (gen.data as any)?.error || gen.error?.message || 'Erro ao gerar código';
-        logger.error('[Login] generate-token error:', errMsg, gen);
+      if (gen.error || !(gen.data as any)?.success) {
+        let errMsg = (gen.data as any)?.error || gen.error?.message || 'Erro ao enviar código';
+        if (gen.error?.context instanceof Response) {
+          const details = await gen.error.context.json().catch(() => null);
+          errMsg = details?.error || errMsg;
+        }
         setSignUpError(translateAuthError(errMsg));
         return;
       }
-
-      const code = (gen.data as any).code;
-
-      const emailInvoke = await invokePublic('send-email-via-resend', {
-        body: { to: email, subject: 'Seu código de verificação - DKCWB', type: 'otp', code },
-        maxAttempts: 3,
-        baseDelayMs: 1500,
-      });
-
-      if (emailInvoke.error) {
-        const errMsg = (emailInvoke.data as any)?.error || emailInvoke.error?.message || 'Erro ao enviar e-mail';
-        logger.error('[Login] send-email-via-resend error:', errMsg, emailInvoke);
-        setSignUpError(translateAuthError(errMsg));
-        return;
-      }
-
-      if ((emailInvoke.data as any)?.error) {
-        const errMsg = (emailInvoke.data as any).error || 'Erro ao enviar e-mail';
-        logger.error('[Login] send-email-via-resend data error:', errMsg, emailInvoke.data);
-        setSignUpError(translateAuthError(errMsg));
-        return;
-      }
-
       setCodeSent(true);
       setResendCooldown(60);
       showSuccess(`Código enviado para ${email}!`);
-
     } catch (err: any) {
       logger.error('[Login] sendCode unexpected error:', err);
       setSignUpError(translateAuthError(err?.message || 'Erro inesperado'));
     } finally {
+      resetCaptcha();
       setIsSendingCode(false);
     }
   };
@@ -349,68 +351,43 @@ const Login = () => {
       setSignUpError({ message: 'Código incompleto.', hint: 'Insira todos os 6 dígitos do código enviado por e-mail.' });
       return;
     }
+    if (isVerifying || isSendingCode) return;
+    if (!captchaToken) {
+      setSignUpError({ message: 'Conclua a verificação de segurança.' });
+      return;
+    }
     setIsVerifying(true);
     try {
       const email = emailForSignup.trim().toLowerCase();
-
-      const val = await invokePublic('validate-token', {
-        body: { email, code: cleanOtp },
-        maxAttempts: 3,
-        baseDelayMs: 1500,
+      const createRes = await supabase.functions.invoke('create-user', {
+        body: { email, code: cleanOtp, captchaToken },
       });
-
-      if (val.error || !(val.data as any)?.success) {
-        const msg = (val.data as any)?.error || 'invalid';
-        if (msg.toLowerCase().includes('expir') || msg.toLowerCase().includes('expired')) {
-          setSignUpError({ message: 'Código expirado.', hint: 'O código tem validade de 10 minutos. Clique em "Reenviar" para receber um novo.' });
-        } else if (msg.toLowerCase().includes('já foi utilizado') || msg.toLowerCase().includes('already used')) {
-          setSignUpError({ message: 'Código já utilizado.', hint: msg.includes('mais recente') ? 'Um código mais recente foi enviado — use o último e-mail recebido. Se necessário, clique em "Reenviar".' : 'Este código já foi usado. Clique em "Reenviar" para receber um novo código.' });
-        } else if (msg.toLowerCase().includes('nenhum código') || msg.toLowerCase().includes('no token')) {
-          setSignUpError({ message: 'Nenhum código encontrado.', hint: 'Clique em "Reenviar" para receber um novo código no seu e-mail.' });
-        } else {
-          setSignUpError({ message: 'Código incorreto.', hint: 'Verifique os 6 dígitos digitados. Se necessário, clique em "Reenviar" para um novo código.' });
-        }
-        return;
-      }
-
-      const createRes = await invokePublic('create-user', {
-        body: { email },
-        maxAttempts: 3,
-        baseDelayMs: 2000,
-      });
-
       if (createRes.error || !(createRes.data as any)?.success) {
-        const errMsg = (createRes.data as any)?.error || createRes.error?.message || '';
-        if (errMsg.toLowerCase().includes('already') || errMsg.toLowerCase().includes('registered')) {
-          setEmailAlreadyExists(true);
-          setCodeSent(false);
+        let errMsg = (createRes.data as any)?.error || createRes.error?.message || 'Erro ao criar conta';
+        if (createRes.error?.context instanceof Response) {
+          const details = await createRes.error.context.json().catch(() => null);
+          errMsg = details?.error || errMsg;
+        }
+        if (errMsg.includes('Código') || errMsg.includes('código')) {
+          setSignUpError({ message: errMsg, hint: 'Confira o último código recebido ou solicite um novo.' });
         } else {
-          setSignUpError(translateAuthError(errMsg || 'Erro ao criar conta'));
+          setSignUpError(translateAuthError(errMsg));
         }
         return;
       }
-
-      const { data: { session: existingSession } } = await supabase.auth.getSession();
-      if (existingSession) { await redirectAfterLogin(existingSession); return; }
-
-      const DEFAULT_PASSWORD = 'Dkc!Wb#2024xz';
-      const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({ email, password: DEFAULT_PASSWORD });
-
-      if (signInError) {
-        setSignUpError({ message: 'Este e-mail já possui cadastro com senha personalizada.', hint: 'Vá para a aba "Entrar" e faça login com sua senha.' });
-        setView('sign_in');
+      const { data, error } = await supabase.auth.verifyOtp({
+        token_hash: createRes.data.token_hash,
+        type: 'magiclink',
+      });
+      if (error) {
+        setSignUpError(translateAuthError(error.message));
         return;
       }
-
-      if (signInData?.session) { await redirectAfterLogin(signInData.session); return; }
-
-      showSuccess('Código verificado! Redirecionando...');
-
+      if (data.session) await redirectAfterLogin(data.session);
     } catch (err: any) {
-      const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-      if (session) { await redirectAfterLogin(session); return; }
       setSignUpError(translateAuthError(err?.message || 'Erro ao verificar código'));
     } finally {
+      resetCaptcha();
       setIsVerifying(false);
     }
   };
@@ -429,12 +406,20 @@ const Login = () => {
       return;
     }
 
+    if (isSendingForgot) return;
+    if (!captchaToken) {
+      setForgotError({ message: 'Conclua a verificação de segurança.' });
+      return;
+    }
     setIsSendingForgot(true);
     try {
-      const res = await invokePublic('forgot-password', { body: { email } });
-      if (res.attempts > 1) logger.warn('[Login] forgot-password precisou de', res.attempts, 'tentativas');
+      const res = await supabase.functions.invoke('forgot-password', { body: { email, captchaToken } });
       if (res.error) {
-        const errMsg = res.error.message || '';
+        let errMsg = res.error.message || '';
+        if (res.error.context instanceof Response) {
+          const details = await res.error.context.json().catch(() => null);
+          errMsg = details?.error || errMsg;
+        }
         if (errMsg.toLowerCase().includes('not found') || errMsg.toLowerCase().includes('no user')) {
           setForgotError({ message: 'Nenhuma conta encontrada com este e-mail.', hint: 'Verifique o e-mail digitado ou crie uma conta nova na aba "Criar Conta".' });
         } else {
@@ -461,6 +446,7 @@ const Login = () => {
       logger.error('[Login] handleForgotPassword unexpected error:', err);
       setForgotError(translateAuthError(err?.message || 'Erro inesperado'));
     } finally {
+      resetCaptcha();
       setIsSendingForgot(false);
     }
   };
@@ -617,10 +603,11 @@ const Login = () => {
                           />
                         </div>
 
+                        {captchaWidget}
                         <Button
                           onClick={sendCode}
                           className="h-12 uppercase font-black tracking-widest w-full"
-                          disabled={isSendingCode}
+                          disabled={isSendingCode || !captchaToken || resendCooldown > 0}
                         >
                           {isSendingCode ? (
                             <><Loader2 className="animate-spin h-4 w-4 mr-2" /> Enviando código...</>
@@ -655,11 +642,12 @@ const Login = () => {
                         {signUpError && <ErrorAlert message={signUpError.message} hint={signUpError.hint} />}
 
                         <OtpInput value={otp} onChange={(v) => { setOtp(v); setSignUpError(null); }} />
+                        {captchaWidget}
 
                         <Button
                           onClick={verifyCode}
                           className="h-12 uppercase font-black tracking-widest w-full"
-                          disabled={isVerifying || otp.replace(/\s/g, '').length < 6}
+                          disabled={isVerifying || isSendingCode || !captchaToken || otp.replace(/\s/g, '').length < 6}
                         >
                           {isVerifying ? (
                             <><Loader2 className="animate-spin h-4 w-4 mr-2" /> Verificando...</>
@@ -679,7 +667,7 @@ const Login = () => {
                           <button
                             type="button"
                             onClick={sendCode}
-                            disabled={isSendingCode || resendCooldown > 0}
+                            disabled={isSendingCode || isVerifying || !captchaToken || resendCooldown > 0}
                             className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-sky-500 transition-colors disabled:opacity-40 flex items-center gap-1"
                           >
                             <RefreshCw className="h-3 w-3" />
@@ -729,9 +717,10 @@ const Login = () => {
                           />
                         </div>
 
+                        {captchaWidget}
                         <Button
                           onClick={handleForgotPassword}
-                          disabled={isSendingForgot}
+                          disabled={isSendingForgot || !captchaToken}
                           className="h-12 uppercase font-black tracking-widest gap-2 w-full bg-amber-500 hover:bg-amber-400 text-white"
                         >
                           {isSendingForgot ? (
@@ -839,10 +828,11 @@ const Login = () => {
                       </div>
                     </div>
 
+                    {captchaWidget}
                     <Button
                       type="submit"
                       className="h-12 uppercase font-black tracking-widest w-full mt-1"
-                      disabled={isSigningIn}
+                      disabled={isSigningIn || !captchaToken}
                     >
                       {isSigningIn ? (
                         <><Loader2 className="animate-spin h-4 w-4 mr-2" /> Entrando...</>

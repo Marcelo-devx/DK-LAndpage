@@ -4,6 +4,7 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 
 // @ts-ignore
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { verifyTurnstile } from '../_shared/turnstile.ts';
 
 declare const Deno: any;
 
@@ -17,9 +18,19 @@ serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
+  if (req.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers: corsHeaders });
+  }
 
   try {
-    const { email, code } = await req.json();
+    const { email, code, captchaToken } = await req.json();
+    try {
+      await verifyTurnstile(captchaToken, 'signup_verify', 'validate-token');
+    } catch (error) {
+      return new Response(JSON.stringify({ success: false, error: (error as Error).message }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     if (!email || !code) {
       return new Response(

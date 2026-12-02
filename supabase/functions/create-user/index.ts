@@ -44,13 +44,17 @@ serve(async (req: Request) => {
     if (lookupError) throw lookupError;
     if (existingId) return json({ error: 'Email already registered' }, 409);
 
-    // O cadastro não usa mais uma senha fixa compartilhada para fazer login automático.
-    const password = `Dk!${crypto.randomUUID()}${crypto.randomUUID()}`;
+    // Uma UUID mantém a senha aleatória abaixo do limite de 72 bytes do Supabase Auth.
+    const password = `Dk!${crypto.randomUUID()}`;
     const { data: created, error: createError } = await supabase.auth.admin.createUser({
       email: cleanEmail, password, email_confirm: true,
     });
     if (createError) {
-      console.error('[create-user] Account creation failed', { message: createError.message });
+      console.error('[create-user] Account creation failed', { message: createError.message, status: createError.status, code: createError.code });
+      const { error: restoreError } = await supabase.from('email_links')
+        .update({ used: false }).in('id', consumed.map((token: { id: string }) => token.id))
+        .gt('expires_at', new Date().toISOString());
+      if (restoreError) console.error('[create-user] Failed to restore signup code', { message: restoreError.message });
       return json({ error: 'Erro ao criar conta. Tente novamente.' }, 500);
     }
     const { error: profileError } = await supabase.from('profiles')

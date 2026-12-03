@@ -1,24 +1,53 @@
 import { storeAdmin, orderId } from './store-auth.ts';
 declare const Deno: { env: { get(name: string): string | undefined } };
 
-// Só pode ser alterado após configuração e autorização explícita de ativação.
-export const CARD_PAYMENTS_ENABLED = false;
+export function mercadoPagoConfiguration() {
+  const publicKey = Deno.env.get('MERCADOPAGO_PUBLIC_KEY')?.trim() || '';
+  const configured = !!Deno.env.get('MERCADOPAGO_ACCESS_TOKEN')?.trim() &&
+    !!Deno.env.get('MERCADOPAGO_WEBHOOK_SECRET')?.trim() &&
+    /^[1-9]\d*$/.test(Deno.env.get('MERCADOPAGO_COLLECTOR_ID')?.trim() || '') &&
+    /^(APP_USR|TEST)-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(publicKey);
+  const enabled = configured && Deno.env.get('MERCADOPAGO_CARD_ENABLED') === 'true';
+  return { enabled, public_key: enabled ? publicKey : null };
+}
 export function mercadoPagoToken(): string {
-  const token = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN');
+  const token = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN')?.trim();
   if (!token) throw new Error('Payment provider not configured');
   return token;
 }
 export async function mercadoPagoRequest(path: string, init: RequestInit = {}): Promise<any> {
+  const method = init.method || 'GET';
+  const readAllowed = method === 'GET' &&
+    (path === '/users/me' || path === '/v1/payment_methods' || /^\/v1\/payments\/[1-9]\d*$/.test(path)) && !init.body;
+  const createAllowed = method === 'POST' && path === '/v1/payments';
+  if (!readAllowed && !createAllowed) throw new Error('Payment provider operation forbidden');
+  const headers = new Headers({ Authorization: 'Bearer ' + mercadoPagoToken(), 'Content-Type': 'application/json' });
+  if (createAllowed) {
+    if (!mercadoPagoConfiguration().enabled) throw new Error('Card payments disabled');
+    const idempotencyKey = new Headers(init.headers).get('X-Idempotency-Key') || '';
+    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(idempotencyKey) || typeof init.body !== 'string') throw new Error('Invalid payment creation');
+    const payload = JSON.parse(init.body);
+    const allowed = ['token', 'payment_method_id', 'installments', 'transaction_amount', 'external_reference', 'capture', 'statement_descriptor', 'notification_url', 'payer', 'issuer_id', 'metadata'];
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !allowed.includes(key)) ||
+      typeof payload.token !== 'string' || !payload.token || payload.capture !== true || !orderId(payload.external_reference)) throw new Error('Invalid payment creation');
+    headers.set('X-Idempotency-Key', idempotencyKey);
+  }
+  // Nenhuma URL, método, credencial ou redirecionamento vindo do chamador é repassado.
   const response = await fetch('https://api.mercadopago.com' + path, {
-    ...init,
-    headers: { Authorization: 'Bearer ' + mercadoPagoToken(), 'Content-Type': 'application/json', ...init.headers },
-    signal: AbortSignal.timeout(15000),
+    method, body: createAllowed ? init.body : undefined, headers,
+    redirect: 'error', signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error('Payment provider request failed');
   }
   return response.json();
+}
+export async function mercadoPagoAccount(): Promise<any> {
+  const account = await mercadoPagoRequest('/users/me');
+  const expected = Deno.env.get('MERCADOPAGO_COLLECTOR_ID')?.trim();
+  if (!expected || !/^[1-9]\d*$/.test(expected) || String(account?.id) !== expected) throw new Error('Collector configuration mismatch');
+  return account;
 }
 export async function verifyMercadoPagoSignature(req: Request): Promise<boolean> {
   const secret = Deno.env.get('MERCADOPAGO_WEBHOOK_SECRET');
@@ -45,7 +74,7 @@ export async function reconcileMercadoPagoPayment(payment: any, expectedPaymentI
       payment?.currency_id !== 'BRL' || payment?.payment_type_id !== 'credit_card' ||
       payment?.captured !== true || Number(payment?.transaction_amount_refunded || 0) !== 0 ||
       !Number.isFinite(Number(payment?.transaction_amount)) || Number(payment.transaction_amount) <= 0) throw new Error('Payment mismatch');
-  const account = await mercadoPagoRequest('/users/me');
+  const account = await mercadoPagoAccount();
   if (!orderId(account?.id) || String(payment.collector_id) !== String(account.id)) throw new Error('Collector mismatch');
   const attemptId = payment?.metadata?.store_payment_attempt_id ?? null;
   if (attemptId !== null && (typeof attemptId !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(attemptId))) throw new Error('Attempt mismatch');

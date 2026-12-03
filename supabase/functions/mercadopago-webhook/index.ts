@@ -1,7 +1,7 @@
 // @ts-ignore
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { storeAdmin, storeCors, storeJson, orderId } from '../_shared/store-auth.ts';
-import { verifyMercadoPagoSignature, mercadoPagoRequest, reconcileMercadoPagoPayment } from '../_shared/mercadopago.ts';
+import { verifyMercadoPagoSignature, mercadoPagoAccount, mercadoPagoRequest, reconcileMercadoPagoPayment } from '../_shared/mercadopago.ts';
 
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: storeCors });
@@ -22,7 +22,7 @@ serve(async (req: Request) => {
       // Uma recusa verificada libera somente a tentativa; não altera estoque/pontos/pedido.
       const attemptId = payment?.metadata?.store_payment_attempt_id;
       if (['rejected','cancelled'].includes(payment.status) && typeof attemptId === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(attemptId)) {
-        const account = await mercadoPagoRequest('/users/me');
+        const account = await mercadoPagoAccount();
         if (String(payment.collector_id) !== String(account.id) || payment.currency_id !== 'BRL' || payment.payment_type_id !== 'credit_card') throw new Error('Payment mismatch');
         const admin = storeAdmin();
         const { error } = await admin.from('store_mp_attempts').update({ state: 'rejected', payment_id: paymentId })

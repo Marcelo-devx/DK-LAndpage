@@ -49,6 +49,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { showSuccess, showError, showLoading, dismissToast } from '@/utils/toast';
 import { cn } from '@/lib/utils';
 import AdminTabsNavigation from '@/components/AdminTabsNavigation';
+import { useMercadoPagoConfig } from '@/hooks/use-mercadopago-config';
 
 // Mapeamento explícito para evitar erros de regex
 const settingKeysMap: Record<string, string> = {
@@ -58,41 +59,12 @@ const settingKeysMap: Record<string, string> = {
   'show_promotions': 'showPromotions'
 };
 
-// Campo isolado para salvar a Public Key do MP diretamente no banco
-const MpPublicKeyField = () => {
-  const [value, setValue] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    supabase.from('app_settings').select('value').eq('key', 'mercadopago_public_key').maybeSingle().then(({ data }) => {
-      if (data?.value) setValue(data.value);
-      setLoaded(true);
-    });
-  }, []);
-
-  const handleSave = async () => {
-    setSaving(true);
-    const { error } = await supabase.from('app_settings').upsert([{ key: 'mercadopago_public_key', value }], { onConflict: 'key' });
-    setSaving(false);
-    if (error) showError('Erro ao salvar Public Key.');
-    else showSuccess('Public Key salva!');
-  };
-
-  if (!loaded) return <div className="h-9 bg-sky-100 rounded-lg animate-pulse" />;
-
+const MpConfigurationStatus = () => {
+  const { enabled } = useMercadoPagoConfig();
   return (
-    <div className="flex gap-2">
-      <Input
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder="APP_USR-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-        className="font-mono text-[10px] flex-1"
-      />
-      <Button size="sm" onClick={handleSave} disabled={saving} className="bg-sky-500 hover:bg-sky-600 text-white h-10 px-3 shrink-0">
-        {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-      </Button>
-    </div>
+    <p className="text-xs font-bold text-sky-800">
+      {enabled ? 'Cartão habilitado pela configuração do servidor.' : 'Cartão bloqueado: configuração incompleta ou liberação desativada.'}
+    </p>
   );
 };
 
@@ -760,16 +732,15 @@ const AdminCustomizer = () => {
                   </div>
                 </div>
 
-                {/* Mercado Pago Public Key */}
                 <div className="bg-sky-50 border border-sky-100 p-4 rounded-xl">
                   <div className="flex items-center gap-3 mb-2">
                     <span className="text-sky-600 font-black text-sm">💳</span>
                     <h3 className="font-bold text-sky-900 text-sm">Mercado Pago — Checkout Transparente</h3>
                   </div>
                   <p className="text-xs text-sky-700 font-medium mb-3">
-                    Cole aqui a <strong>Public Key</strong> do Mercado Pago (começa com <code>APP_USR-</code>). Encontre em: <strong>MP Developers → Suas integrações → Credenciais</strong>.
+                    Configure no Supabase → Edge Functions → Secrets: <code>MERCADOPAGO_ACCESS_TOKEN</code>, <code>MERCADOPAGO_PUBLIC_KEY</code>, <code>MERCADOPAGO_WEBHOOK_SECRET</code> e <code>MERCADOPAGO_COLLECTOR_ID</code>. Após configurar o webhook e validar em teste, libere com <code>MERCADOPAGO_CARD_ENABLED=true</code>. Nunca cole Access Token neste painel.
                   </p>
-                  <MpPublicKeyField />
+                  <MpConfigurationStatus />
                 </div>
               </TabsContent>
 

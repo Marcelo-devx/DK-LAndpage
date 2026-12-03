@@ -1,146 +1,98 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { initMercadoPago, CardPayment } from '@mercadopago/sdk-react';
 import { Loader2 } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 interface MercadoPagoCardFormProps {
   amount: number;
+  publicKey: string;
   onSubmit: (formData: any) => Promise<void>;
 }
 
-// Componente interno que só é montado quando amount > 0
-// A key garante que o Brick seja recriado se o amount mudar
-const CardPaymentBrick = memo(({ amount, onSubmit }: MercadoPagoCardFormProps) => {
-  // Manter referência estável do onSubmit para não recriar o Brick quando o callback muda
+const MercadoPagoCardForm = memo(({ amount, publicKey, onSubmit }: MercadoPagoCardFormProps) => {
+  const [initialized, setInitialized] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const onSubmitRef = useRef(onSubmit);
+  const submittingRef = useRef(false);
   useEffect(() => { onSubmitRef.current = onSubmit; }, [onSubmit]);
 
-  // Wrapper estável que delega para a ref — o Brick nunca vê a função mudar
+  useEffect(() => {
+    setInitialized(false);
+    setReady(false);
+    setLoadError(false);
+    try {
+      initMercadoPago(publicKey, { locale: 'pt-BR' });
+      setInitialized(true);
+    } catch {
+      setLoadError(true);
+    }
+  }, [publicKey]);
+
   const stableOnSubmit = useRef(async (formData: any) => {
-    return onSubmitRef.current(formData);
+    if (submittingRef.current) throw new Error('Já existe um pagamento em processamento.');
+    submittingRef.current = true;
+    try {
+      await onSubmitRef.current(formData);
+    } finally {
+      submittingRef.current = false;
+    }
   }).current;
 
+  if (loadError) return (
+    <Alert variant="destructive">
+      <AlertDescription>Não foi possível carregar o formulário seguro. Se já enviou os dados, consulte o pedido antes de tentar novamente.</AlertDescription>
+    </Alert>
+  );
+
   return (
-    <div className="mp-card-form-wrapper">
-      <CardPayment
-        initialization={{ amount }}
-        customization={{
-          paymentMethods: {
-            minInstallments: 1,
-            maxInstallments: 12,
-          },
-          visual: {
-            style: {
-              theme: 'flat',
-              customVariables: {
-                formBackgroundColor: '#ffffff',
-                baseColor: '#0ea5e9',
-                baseColorFirstVariant: '#0284c7',
-                baseColorSecondVariant: '#0369a1',
-                errorColor: '#ef4444',
-                textPrimaryColor: '#0f172a',
-                textSecondaryColor: '#64748b',
-                inputBackgroundColor: '#f8fafc',
-                borderRadiusSmall: '8px',
-                borderRadiusMedium: '12px',
-                borderRadiusLarge: '16px',
-                fontSizeExtraSmall: '11px',
-                fontSizeSmall: '13px',
-                fontSizeMedium: '14px',
-                fontSizeLarge: '16px',
+    <div className="space-y-3">
+      {!ready && (
+        <div className="flex items-center justify-center py-8 bg-stone-50 rounded-2xl border border-stone-100">
+          <Loader2 className="h-6 w-6 animate-spin text-sky-500 mr-3" />
+          <span className="text-sm text-slate-700 font-medium">Carregando formulário seguro...</span>
+        </div>
+      )}
+      {initialized && amount > 0 && (
+        <CardPayment
+          key={`${publicKey}:${amount}`}
+          initialization={{ amount }}
+          customization={{
+            paymentMethods: { minInstallments: 1, maxInstallments: 12 },
+            visual: {
+              style: {
+                theme: 'flat',
+                customVariables: {
+                  formBackgroundColor: '#ffffff',
+                  baseColor: '#0ea5e9',
+                  baseColorFirstVariant: '#0284c7',
+                  baseColorSecondVariant: '#0369a1',
+                  errorColor: '#ef4444',
+                  textPrimaryColor: '#0f172a',
+                  textSecondaryColor: '#64748b',
+                  inputBackgroundColor: '#f8fafc',
+                  borderRadiusSmall: '8px',
+                  borderRadiusMedium: '12px',
+                  borderRadiusLarge: '16px',
+                  fontSizeExtraSmall: '11px',
+                  fontSizeSmall: '13px',
+                  fontSizeMedium: '14px',
+                  fontSizeLarge: '16px',
+                },
               },
             },
-          },
-        }}
-        onSubmit={stableOnSubmit}
-        onError={(error) => {
-          console.error('[MercadoPagoCardForm] Brick error:', error);
-        }}
-      />
+          }}
+          onSubmit={stableOnSubmit}
+          onReady={() => setReady(true)}
+          onError={() => {
+            console.warn('[MercadoPagoCardForm] Secure card form unavailable');
+            setLoadError(true);
+          }}
+        />
+      )}
     </div>
   );
 });
 
-CardPaymentBrick.displayName = 'CardPaymentBrick';
-
-const MercadoPagoCardForm = ({ amount, onSubmit }: MercadoPagoCardFormProps) => {
-  const [mpReady, setMpReady] = useState(false);
-  const [mpPublicKey, setMpPublicKey] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [mpInitialized, setMpInitialized] = useState(false);
-
-  useEffect(() => {
-    const loadPublicKey = async () => {
-      try {
-        const { supabase } = await import('@/integrations/supabase/client');
-        const { data } = await supabase
-          .from('app_settings')
-          .select('value')
-          .eq('key', 'mercadopago_public_key')
-          .maybeSingle();
-
-        if (data?.value) {
-          setMpPublicKey(data.value);
-        } else {
-          const envPublicKey = import.meta.env.VITE_MP_PUBLIC_KEY;
-          if (envPublicKey) {
-            setMpPublicKey(envPublicKey);
-          } else {
-            setLoadError('Public Key do Mercado Pago não configurada. Acesse o painel admin e configure a chave.');
-          }
-        }
-      } catch (error) {
-        console.error('[MercadoPagoCardForm] Erro ao carregar public key:', error);
-        const envPublicKey = import.meta.env.VITE_MP_PUBLIC_KEY;
-        if (envPublicKey) {
-          setMpPublicKey(envPublicKey);
-        } else {
-          setLoadError('Erro ao carregar configurações de pagamento.');
-        }
-      }
-    };
-
-    loadPublicKey();
-  }, []);
-
-  useEffect(() => {
-    if (!mpPublicKey) return;
-
-    if (!mpInitialized) {
-      try {
-        initMercadoPago(mpPublicKey, { locale: 'pt-BR' });
-        setMpInitialized(true);
-      } catch (error) {
-        console.error('[MercadoPagoCardForm] Erro ao inicializar SDK:', error);
-        setLoadError('Erro ao inicializar o formulário de pagamento. Tente recarregar a página.');
-        return;
-      }
-    }
-
-    const timer = setTimeout(() => setMpReady(true), 300);
-    return () => clearTimeout(timer);
-  }, [mpPublicKey, mpInitialized]);
-
-  if (loadError) {
-    return (
-      <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center">
-        <p className="text-red-600 text-sm font-bold">{loadError}</p>
-        <p className="text-red-500 text-xs mt-2">Configure a chave em: Admin → Configurações → Mercado Pago Public Key</p>
-      </div>
-    );
-  }
-
-  // Aguarda o SDK estar pronto E o amount ser válido antes de renderizar o Brick
-  if (!mpReady || !amount || amount <= 0) {
-    return (
-      <div className="flex items-center justify-center py-12 bg-stone-50 rounded-2xl border border-stone-100">
-        <Loader2 className="h-6 w-6 animate-spin text-sky-500 mr-3" />
-        <span className="text-sm text-slate-700 font-medium">Carregando formulário seguro...</span>
-      </div>
-    );
-  }
-
-  // A key baseada no amount garante que o Brick seja recriado se o valor mudar
-  return <CardPaymentBrick key={amount} amount={amount} onSubmit={onSubmit} />;
-};
-
+MercadoPagoCardForm.displayName = 'MercadoPagoCardForm';
 export default MercadoPagoCardForm;

@@ -27,6 +27,7 @@ import { ptBR } from 'date-fns/locale';
 import ProductImage from '@/components/ProductImage';
 import MercadoPagoCardForm from '@/components/MercadoPagoCardForm';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useMercadoPagoConfig } from '@/hooks/use-mercadopago-config';
 import FreeShippingBanner from '@/components/FreeShippingBanner';
 import { DeliveryAddressModal, type DeliveryAddress } from '@/components/DeliveryAddressModal';
 
@@ -154,7 +155,7 @@ const CheckoutPage = () => {
   const [isCouponsModalOpen, setIsCouponsModalOpen] = useState(false);
   const [userPoints, setUserPoints] = useState<number | null>(null);
   const [isFetchingCep, setIsFetchingCep] = useState(false);
-  const isCreditCardEnabled = false;
+  const { enabled: isCreditCardEnabled, publicKey: mpPublicKey } = useMercadoPagoConfig();
   const [isVip, setIsVip] = useState(false);
   const [deliveryType, setDeliveryType] = useState<'local' | 'correios' | null>(null);
   const [shippingCost, setShippingCost] = useState<number>(0);
@@ -180,6 +181,7 @@ const CheckoutPage = () => {
   const [showMpForm, setShowMpForm] = useState(false);
   const [pendingOrderId, setPendingOrderId] = useState<number | null>(null);
   const [cardFormAmount, setCardFormAmount] = useState<number>(0);
+  const [paymentNeedsReview, setPaymentNeedsReview] = useState(false);
   const [showCouponReminderModal, setShowCouponReminderModal] = useState(false);
   const [profileChecked, setProfileChecked] = useState(false);
   const [shippingTrigger, setShippingTrigger] = useState(0);
@@ -213,6 +215,38 @@ const CheckoutPage = () => {
   // Manter refs sincronizados com os states para uso em closures de event listeners
   useEffect(() => { showMpFormRef.current = showMpForm; }, [showMpForm]);
   useEffect(() => { pendingOrderIdRef.current = pendingOrderId; }, [pendingOrderId]);
+
+  useEffect(() => {
+    if (!isCreditCardEnabled || !user || pendingOrderId) return;
+    const savedId = sessionStorage.getItem('mp_pending_order_id');
+    if (!savedId || !/^[1-9]\d*$/.test(savedId) || !Number.isSafeInteger(Number(savedId))) return;
+    let active = true;
+    const restore = async () => {
+      const { data, error } = await supabase.from('orders').select('total_price,status,payment_method').eq('id', Number(savedId)).single();
+      if (!active || error || !data) return;
+      if (!['Aguardando Pagamento', 'Pendente'].includes(data.status)) {
+        sessionStorage.removeItem('mp_pending_order_id');
+        safeNavigate(`/confirmacao-pedido/${savedId}`);
+        return;
+      }
+      const amount = Number(data.total_price);
+      if (!['Cartão de Crédito', 'credit_card'].includes(data.payment_method) || !Number.isFinite(amount) || amount <= 0) return;
+      const { data: payment, error: paymentError } = await supabase.functions.invoke('get-mercadopago-payment', { body: { order_id: Number(savedId) } });
+      if (!active) return;
+      if (!paymentError && payment?.status === 'approved') {
+        sessionStorage.removeItem('mp_pending_order_id');
+        safeNavigate(`/confirmacao-pedido/${savedId}`);
+        return;
+      }
+      setPaymentNeedsReview(!!paymentError || !['not_started', 'rejected', 'cancelled'].includes(payment?.status));
+      setPendingOrderId(Number(savedId));
+      setCardFormAmount(amount);
+      setValue('payment_method', 'mercadopago');
+      setShowMpForm(true);
+    };
+    void restore();
+    return () => { active = false; };
+  }, [isCreditCardEnabled, user, pendingOrderId, safeNavigate, setValue]);
   useEffect(() => { userRef.current = user; }, [user]);
 
   useEffect(() => {
@@ -658,43 +692,6 @@ const CheckoutPage = () => {
       }, 8000);
 
       try {
-        // ── Restaurar estado do formulário MP após recarregamento ──────────────
-        const savedOrderId = sessionStorage.getItem('mp_pending_order_id');
-        if (savedOrderId && isCreditCardEnabled) {
-          const restoredId = Number(savedOrderId);
-          if (restoredId && Number.isFinite(restoredId)) {
-            setPendingOrderId(restoredId);
-            pendingOrderIdRef.current = restoredId;
-            setShowMpForm(true);
-            showMpFormRef.current = true;
-            try {
-              const { data: orderRow } = await supabase
-                .from('orders')
-                .select('total_price')
-                .eq('id', restoredId)
-                .single();
-              const restoredAmount = Number(orderRow?.total_price ?? 0);
-              if (restoredAmount > 0) {
-                setCardFormAmount(restoredAmount);
-              } else {
-                // total_price inválido — calcula a partir dos itens do pedido
-                const { data: itemsData } = await supabase
-                  .from('order_items')
-                  .select('price_at_purchase, quantity')
-                  .eq('order_id', restoredId);
-                if (itemsData && itemsData.length > 0) {
-                  const calcTotal = itemsData.reduce((acc: number, it: any) => acc + Number(it.price_at_purchase) * Number(it.quantity), 0);
-                  if (calcTotal > 0) setCardFormAmount(calcTotal);
-                }
-              }
-            } catch { /* ignore */ }
-            clearTimeout(timeoutId);
-            if (isMountedRef.current) setLoading(false);
-            return;
-          }
-        }
-        // ──────────────────────────────────────────────────────────────────────
-
         const { data: { session } } = await supabase.auth.getSession();
         const u = session?.user;
 
@@ -1009,6 +1006,11 @@ const CheckoutPage = () => {
       showError('Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
       return;
     }
+    const existingCardOrder = sessionStorage.getItem('mp_pending_order_id');
+    if (existingCardOrder && /^[1-9]\d*$/.test(existingCardOrder) && Number.isSafeInteger(Number(existingCardOrder))) {
+      safeNavigate(`/confirmacao-pedido/${existingCardOrder}`);
+      return;
+    }
     const cartItems = getLocalCart();
     if (cartItems.length === 0) {
       showError('Seu carrinho está vazio. Adicione produtos antes de finalizar o pedido.');
@@ -1128,10 +1130,10 @@ const CheckoutPage = () => {
   };
 
   const handleMpCardSubmit = useCallback(async (cardBrickResult: any) => {
-    if (!isCreditCardEnabled) {
-      throw new Error('Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
+    if (!isCreditCardEnabled || paymentNeedsReview) {
+      throw new Error('Pagamento indisponível. Confira o pedido antes de tentar novamente.');
     }
-    if (!pendingOrderIdRef.current) { showError("Pedido não encontrado. Tente novamente."); return; }
+    if (!pendingOrderIdRef.current) throw new Error('Pedido não encontrado. Confira o pedido antes de tentar novamente.');
 
     const currentOrderId = pendingOrderIdRef.current;
 
@@ -1146,17 +1148,8 @@ const CheckoutPage = () => {
         throw new Error('Pedido não encontrado.');
       }
 
-      if (orderCheck.status === 'Em Preparação' || orderCheck.status === 'Finalizada' || orderCheck.status === 'Entregue') {
-        clearLocalCart();
-        sessionStorage.removeItem('mp_pending_order_id');
-        sessionStorage.removeItem('selected_delivery_address');
-        showSuccess('Pagamento já processado! 🎉');
-        safeNavigate(`/confirmacao-pedido/${currentOrderId}`);
-        return;
-      }
-
       if (orderCheck.status === 'Cancelado') {
-        throw new Error('Este pedido foi cancelado. Crie um novo pedido.');
+        throw new Error('Este pedido foi cancelado. Confira seu pagamento antes de criar outro pedido.');
       }
 
       const finalTotal = Number(orderCheck.total_price || 0);
@@ -1197,8 +1190,10 @@ const CheckoutPage = () => {
       const result = mpData as any;
 
       if (mpError) {
+        setPaymentNeedsReview(true);
         throw new Error('Não foi possível confirmar o pagamento. Verifique o pedido antes de tentar novamente.');
       }
+      if (!result?.success && result?.status !== 'rejected') setPaymentNeedsReview(true);
       if (['pending', 'in_process'].includes(result?.status)) {
         clearLocalCart();
         sessionStorage.removeItem('mp_pending_order_id');
@@ -1217,10 +1212,10 @@ const CheckoutPage = () => {
 
       safeNavigate(`/confirmacao-pedido/${currentOrderId}`);
     } catch (e: any) {
-      showError(e?.message || "Pagamento recusado. Verifique os dados do cartão e tente novamente.");
+      showError(e?.message || "Não foi possível confirmar o pagamento. Confira o pedido antes de tentar novamente.");
       throw e;
     }
-  }, [getValues, safeNavigate]);
+  }, [getValues, safeNavigate, isCreditCardEnabled, paymentNeedsReview]);
 
   const onSubmit = async (data: CheckoutFormData) => {
     if (!isMountedRef.current) return;
@@ -1795,12 +1790,13 @@ const CheckoutPage = () => {
           <div className="grid grid-cols-2 gap-3">
             <Button
               type="button"
-              disabled
-              className="h-16 flex-col gap-1 rounded-xl border border-stone-200 bg-stone-100 text-slate-500 disabled:opacity-70"
+              onClick={() => setValue('payment_method', 'mercadopago')}
+              disabled={!isCreditCardEnabled || !isAddressComplete}
+              className={cn("h-16 flex-col gap-1 rounded-xl border disabled:opacity-70", paymentMethod === 'mercadopago' ? "bg-sky-500 text-white border-sky-400" : "bg-stone-50 text-slate-500")}
             >
               <CreditCard className="h-4 w-4" />
               <span className="text-[9px] uppercase font-black">Cartão</span>
-              <span className="text-[9px] font-bold text-amber-700">Em manutenção</span>
+              <span className="text-[9px] font-bold">{isCreditCardEnabled ? 'Mercado Pago · até 12x' : 'Indisponível'}</span>
             </Button>
             <Button
               type="button"
@@ -1813,13 +1809,15 @@ const CheckoutPage = () => {
             </Button>
           </div>
 
-          <Alert className="border-amber-200 bg-amber-50 text-amber-800">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle className="text-sm font-bold">Cartão de crédito em manutenção</AlertTitle>
-            <AlertDescription className="text-xs">
-              O pagamento com cartão está temporariamente indisponível. Finalize seu pedido com Pix pelo WhatsApp.
-            </AlertDescription>
-          </Alert>
+          {!isCreditCardEnabled && (
+            <Alert className="border-amber-200 bg-amber-50 text-amber-800">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertTitle className="text-sm font-bold">Cartão de crédito indisponível</AlertTitle>
+              <AlertDescription className="text-xs">
+                O pagamento com cartão está temporariamente indisponível. Finalize seu pedido com Pix pelo WhatsApp.
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
 
         {/* Botões de submit — visíveis apenas no desktop */}
@@ -1922,14 +1920,10 @@ const CheckoutPage = () => {
         <div className="mb-6 flex items-center gap-3">
           <button
             type="button"
-            onClick={() => {
-              setShowMpForm(false);
-              sessionStorage.removeItem('mp_pending_order_id');
-              setPendingOrderId(null);
-            }}
+            onClick={() => safeNavigate(`/confirmacao-pedido/${pendingOrderId}`)}
             className="flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-slate-400 hover:text-slate-700 transition-colors"
           >
-            <ChevronLeft className="h-4 w-4" /> Voltar
+            <ChevronLeft className="h-4 w-4" /> Ver pedido
           </button>
         </div>
         {/* Resumo do pedido */}
@@ -1976,10 +1970,21 @@ const CheckoutPage = () => {
             </p>
           </CardHeader>
           <CardContent className="p-5 md:p-8">
-            <MercadoPagoCardForm
-              amount={cardFormAmount}
-              onSubmit={handleMpCardSubmit}
-            />
+            {isCreditCardEnabled && mpPublicKey && !paymentNeedsReview ? (
+              <MercadoPagoCardForm
+                amount={cardFormAmount}
+                publicKey={mpPublicKey}
+                onSubmit={handleMpCardSubmit}
+              />
+            ) : (
+              <Alert>
+                <AlertTitle>Cartão indisponível</AlertTitle>
+                <AlertDescription>Não faça outro pagamento se já enviou os dados. Confira o pedido antes de tentar novamente.</AlertDescription>
+              </Alert>
+            )}
+            <Button type="button" variant="outline" className="w-full mt-4" onClick={() => safeNavigate(`/confirmacao-pedido/${pendingOrderId}`)}>
+              Consultar este pedido
+            </Button>
           </CardContent>
         </Card>
       </div>

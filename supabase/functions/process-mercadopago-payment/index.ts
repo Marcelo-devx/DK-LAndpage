@@ -1,16 +1,17 @@
 // @ts-ignore
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { storeAdmin, storeActor, storeCors, storeJson, orderId, sha256 } from '../_shared/store-auth.ts';
-import { CARD_PAYMENTS_ENABLED, mercadoPagoRequest, reconcileMercadoPagoPayment } from '../_shared/mercadopago.ts';
+import { mercadoPagoConfiguration, mercadoPagoAccount, mercadoPagoRequest, reconcileMercadoPagoPayment } from '../_shared/mercadopago.ts';
 
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: storeCors });
-  if (req.method === 'GET' && new URL(req.url).pathname.endsWith('/health')) return storeJson({ status: 'ok', function: 'process-mercadopago-payment', card_payments_enabled: CARD_PAYMENTS_ENABLED });
+  if (req.method === 'GET' && new URL(req.url).pathname.endsWith('/health')) return storeJson({ status: 'ok', function: 'process-mercadopago-payment', card_payments_enabled: mercadoPagoConfiguration().enabled });
   if (req.method !== 'POST') return storeJson({ error: 'Method not allowed' }, 405);
-  // O bloqueio precede leitura de tokens, acesso ao banco e qualquer chamada de cobrança.
-  if (!CARD_PAYMENTS_ENABLED) return storeJson({ success: false, code: 'card_payment_maintenance', error: 'Pagamento com cartão em manutenção. Finalize seu pedido com Pix.' }, 503);
+  if (!mercadoPagoConfiguration().enabled) return storeJson({ success: false, code: 'card_payment_maintenance', error: 'Pagamento com cartão indisponível. Finalize seu pedido com Pix.' }, 503);
   try {
     const body = await req.json();
+    const allowedFields = ['order_id', 'external_reference', 'token', 'cardToken', 'installments', 'payment_method_id', 'issuer_id', 'payer', 'access_token', 'amount', 'transaction_amount'];
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowedFields.includes(key))) return storeJson({ success: false, error: 'Operação de pagamento inválida.' }, 400);
     const id = orderId(body.order_id ?? body.external_reference);
     if (!id || (body.external_reference !== undefined && String(body.external_reference) !== String(id))) return storeJson({ success: false, error: 'Pedido inválido.' }, 400);
     const actor = await storeActor(req);
@@ -27,7 +28,9 @@ serve(async (req: Request) => {
       }
     }
     if (!authorized || !order) return storeJson({ success: false, error: 'Pedido indisponível ou acesso negado.' }, 404);
-    if (order.status === 'Finalizada') return storeJson({ success: true, status: 'already_processed', order_id: id });
+    const { data: settled, error: settledError } = await admin.from('store_mp_payments').select('payment_id').eq('order_id', id).maybeSingle();
+    if (settledError) throw new Error('Settlement query failed');
+    if (settled) return storeJson({ success: true, status: 'already_processed', order_id: id });
     if (!['Aguardando Pagamento','Pendente'].includes(order.status) || !['Cartão de Crédito','credit_card'].includes(order.payment_method)) return storeJson({ success: false, error: 'Pedido indisponível para pagamento com cartão.' }, 409);
     const token = body.token || body.cardToken;
     const installments = Number(body.installments);
@@ -46,11 +49,14 @@ serve(async (req: Request) => {
     if (!email) return storeJson({ success: false, error: 'Email de cobrança indisponível.' }, 400);
     const amount = Number(order.total_price);
     if (!Number.isFinite(amount) || amount <= 0) return storeJson({ success: false, error: 'Total inválido.' }, 400);
+    const account = await mercadoPagoAccount();
+    const methods = await mercadoPagoRequest('/v1/payment_methods');
+    if (!Array.isArray(methods) || !methods.some(item => item.id === method && item.payment_type_id === 'credit_card' && item.status === 'active')) return storeJson({ success: false, error: 'Apenas cartões de crédito disponíveis são aceitos.' }, 400);
     const payload: any = {
       token, payment_method_id: method, installments, transaction_amount: amount,
       external_reference: String(id), capture: true, statement_descriptor: 'DKCWB',
       notification_url: 'https://jrlozhhvwqfmjtkmvukf.supabase.co/functions/v1/mercadopago-webhook',
-      payer: { email, identification },
+      payer: { email, identification: { type: identification.type, number: identification.number } },
     };
     if (body.issuer_id !== undefined && body.issuer_id !== null && body.issuer_id !== '') {
       if (!/^[1-9]\d*$/.test(String(body.issuer_id))) return storeJson({ success: false, error: 'Emissor inválido.' }, 400);
@@ -60,16 +66,21 @@ serve(async (req: Request) => {
     const { data: attempt, error: attemptError } = await admin.rpc('begin_store_mp_attempt', { p_order_id: id, p_fingerprint: fingerprint });
     if (attemptError || !attempt) return storeJson({ success: false, code: 'payment_reconciliation_required', error: 'A tentativa anterior precisa ser verificada antes de um novo pagamento.' }, 409);
     payload.metadata = { store_order_id: String(id), store_payment_attempt_id: attempt.id };
-    const payment = await mercadoPagoRequest('/v1/payments', { method: 'POST', headers: { 'X-Idempotency-Key': attempt.id }, body: JSON.stringify(payload) });
+    const payment = attempt.payment_id
+      ? await mercadoPagoRequest('/v1/payments/' + attempt.payment_id)
+      : await mercadoPagoRequest('/v1/payments', { method: 'POST', headers: { 'X-Idempotency-Key': attempt.id }, body: JSON.stringify(payload) });
     const paymentId = String(payment?.id || '');
-    if (!/^[1-9]\d*$/.test(paymentId)) throw new Error('Invalid payment response');
+    if (!/^[1-9]\d*$/.test(paymentId) || String(payment.external_reference) !== String(id) ||
+        String(payment.collector_id) !== String(account.id) || payment.currency_id !== 'BRL' ||
+        payment.payment_type_id !== 'credit_card' || Number(payment.transaction_amount) !== amount ||
+        payment.metadata?.store_payment_attempt_id !== attempt.id) throw new Error('Invalid payment response');
     if (payment.status === 'approved') {
       await reconcileMercadoPagoPayment(payment, paymentId);
       console.log('[process-mercadopago-payment] Verified payment reconciled');
       return storeJson({ success: true, status: 'approved', payment_id: paymentId, order_id: id });
     }
     const rejected = ['rejected','cancelled'].includes(payment.status);
-    const { error: persistError } = await admin.from('store_mp_attempts').update({ payment_id: paymentId, state: rejected ? 'rejected' : 'pending' }).eq('id', attempt.id).eq('state', 'prepared');
+    const { error: persistError } = await admin.from('store_mp_attempts').update({ payment_id: paymentId, state: rejected ? 'rejected' : 'pending' }).eq('id', attempt.id).in('state', ['prepared', 'pending']);
     if (persistError) throw new Error('Attempt persistence failed');
     console.log('[process-mercadopago-payment] Payment awaiting confirmation or declined');
     return storeJson({ success: false, status: rejected ? 'rejected' : 'pending', payment_id: paymentId, order_id: id, error: rejected ? 'Pagamento recusado. Verifique os dados ou escolha Pix.' : 'Pagamento em análise. Aguarde a confirmação; não faça um novo pagamento.' });

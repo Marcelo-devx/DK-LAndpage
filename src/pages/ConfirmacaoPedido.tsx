@@ -50,6 +50,7 @@ const ConfirmacaoPedido = () => {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
+  const [paymentCheckMessage, setPaymentCheckMessage] = useState<string | null>(null);
   const hasInitializedRef = useRef(false);
 
   const safeOrder = (o: any): Order => {
@@ -235,6 +236,20 @@ const ConfirmacaoPedido = () => {
     if (!id) return;
     setIsCheckingPayment(true);
     try {
+      if (order && ['Cartão de Crédito', 'credit_card'].includes(order.payment_method || '')) {
+        const { data, error } = await supabase.functions.invoke('get-mercadopago-payment', {
+          body: { order_id: Number(id), access_token: sessionStorage.getItem(`order_access_${id}`) },
+        });
+        if (error || data?.success !== true) {
+          setPaymentCheckMessage('Não foi possível conferir o pagamento no Mercado Pago. Não faça outro pagamento antes da conferência.');
+          return;
+        }
+        setPaymentCheckMessage(['refunded', 'charged_back'].includes(data.status)
+          ? 'O Mercado Pago informou um estorno ou contestação externa. Entre em contato com a equipe para conferir o pedido; não pague novamente.'
+          : ['rejected', 'cancelled'].includes(data.status)
+            ? 'O Mercado Pago informou que esta tentativa não foi aprovada. Consulte a equipe antes de iniciar outro pagamento.'
+            : data.status === 'approved' ? 'Pagamento confirmado pelo Mercado Pago.' : 'Pagamento ainda sem aprovação. Se já enviou os dados, não pague novamente.');
+      }
       await fetchOrderDetails();
     } finally {
       setIsCheckingPayment(false);
@@ -300,6 +315,7 @@ const ConfirmacaoPedido = () => {
           </CardHeader>
           
           <CardContent className="p-8 md:p-12 space-y-10">
+            {paymentCheckMessage && <p role="status" className="rounded-xl border border-sky-100 bg-sky-50 p-4 text-sm text-sky-900">{paymentCheckMessage}</p>}
             {isPending && isPix && (
               <div className="bg-emerald-50 border border-emerald-100 p-6 rounded-[1.5rem] flex flex-col items-center text-center space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-700">
                  <div className="p-4 bg-emerald-100 rounded-full mb-1">

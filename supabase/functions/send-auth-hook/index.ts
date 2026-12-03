@@ -3,6 +3,8 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { Webhook } from "https://esm.sh/standardwebhooks@1.0.0"
+import { escapeHtml } from '../_shared/store-email.ts';
+import { sha256 } from '../_shared/store-auth.ts';
 
 declare const Deno: any;
 
@@ -126,13 +128,14 @@ serve(async (req) => {
   try {
     const apiKey = Deno.env.get('RESEND_API_KEY')
     const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'CLUB DK <noreply@dkcwb.com>'
-    const hookSecret = Deno.env.get('SEND_EMAIL_HOOK_SECRET') || ''
+    const hookSecret = (Deno.env.get('SEND_EMAIL_HOOK_SECRET') || '').trim()
 
-    if (!apiKey) {
-      console.error('[send-auth-hook] RESEND_API_KEY não configurado')
-      return new Response(JSON.stringify({ error: 'RESEND_API_KEY not configured' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
+    // Este hook não faz parte do envio direto usado pela loja. Sem segredo, fica fechado.
+    if (!hookSecret || !apiKey) {
+      console.warn('[send-auth-hook] Hook disabled: required configuration unavailable')
+      return new Response(JSON.stringify({ error: 'Hook unavailable', code: 'auth_hook_disabled' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       })
     }
 
@@ -141,29 +144,18 @@ serve(async (req) => {
 
     let user: any
     let email_data: any
-
-    // Verificar assinatura do webhook se o secret estiver configurado
-    if (hookSecret) {
-      try {
-        const secret = hookSecret.replace('v1,whsec_', '')
-        const wh = new Webhook(secret)
-        const verified = wh.verify(payload, headers) as any
-        user = verified.user
-        email_data = verified.email_data
-        console.log('[send-auth-hook] assinatura verificada com sucesso')
-      } catch (err) {
-        console.error('[send-auth-hook] falha na verificação da assinatura:', err)
-        return new Response(JSON.stringify({ error: 'Invalid signature' }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-    } else {
-      // Sem secret configurado, aceita sem verificação (menos seguro, mas funcional)
-      console.warn('[send-auth-hook] SEND_EMAIL_HOOK_SECRET não configurado — aceitando sem verificação')
-      const body = JSON.parse(payload)
-      user = body.user
-      email_data = body.email_data
+    try {
+      const secret = hookSecret.replace(/^v1,whsec_/, '').replace(/^whsec_/, '')
+      const wh = new Webhook(secret)
+      const verified = wh.verify(payload, headers) as any
+      user = verified.user
+      email_data = verified.email_data
+    } catch {
+      console.warn('[send-auth-hook] Signature rejected')
+      return new Response(JSON.stringify({ error: 'Invalid signature' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      })
     }
 
     if (!user?.email || !email_data) {
@@ -178,121 +170,110 @@ serve(async (req) => {
     const actionType = email_data.email_action_type
     const token = email_data.token || ''
     const tokenHash = email_data.token_hash || ''
-    const siteUrl = (email_data.site_url || 'https://www.dkcwb.com').replace('http://localhost:9999', 'https://www.dkcwb.com')
-    const redirectTo = email_data.redirect_to || siteUrl
-
-    console.log('[send-auth-hook] processando:', { actionType, toEmail, siteUrl })
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')
+    // Reautenticação usa somente OTP; não exige callback. Links exigem destino explícito.
+    const verificationLink = (hash: string, type: string) => {
+      if (!supabaseUrl || typeof hash !== 'string' || !hash || hash.length > 1024 ||
+          typeof email_data.redirect_to !== 'string' || email_data.redirect_to.length > 2048) throw new Error('Invalid link payload')
+      const callback = new URL(email_data.redirect_to)
+      if (!['https:', 'http:'].includes(callback.protocol) || callback.username || callback.password ||
+          (type === 'recovery' && callback.pathname !== '/reset-password')) throw new Error('Invalid callback')
+      const link = new URL('/auth/v1/verify', supabaseUrl)
+      if (link.protocol !== 'https:' || link.username || link.password) throw new Error('Invalid auth origin')
+      link.searchParams.set('token', hash)
+      link.searchParams.set('type', type)
+      // O destino assinado é mantido; Supabase Auth aplica sua allowlist no retorno.
+      link.searchParams.set('redirect_to', callback.href)
+      return escapeHtml(link.href)
+    }
+    const webhookId = req.headers.get('webhook-id')!
+    const deliveryKey = `auth-hook-${await sha256(webhookId)}`
 
     let subject = ''
     let html = ''
 
     switch (actionType) {
       case 'signup': {
-        const confirmLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=signup&redirect_to=${encodeURIComponent(redirectTo)}`
         subject = 'Confirme seu e-mail - CLUB DK'
-        html = templates.confirmEmail(confirmLink)
+        html = templates.confirmEmail(verificationLink(tokenHash, 'signup'))
         break
       }
-
       case 'recovery': {
-        const recoveryLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=recovery&redirect_to=${encodeURIComponent(redirectTo)}`
         subject = 'Redefinir senha - CLUB DK'
-        html = templates.passwordRecovery(recoveryLink)
+        html = templates.passwordRecovery(verificationLink(tokenHash, 'recovery'))
         break
       }
-
       case 'magiclink': {
-        const magicLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=magiclink&redirect_to=${encodeURIComponent(redirectTo)}`
         subject = 'Seu link de acesso - CLUB DK'
-        html = templates.magicLink(magicLink)
+        html = templates.magicLink(verificationLink(tokenHash, 'magiclink'))
         break
       }
-
       case 'invite': {
-        const inviteLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=invite&redirect_to=${encodeURIComponent(redirectTo)}`
         subject = 'Você foi convidado - CLUB DK'
-        html = templates.magicLink(inviteLink)
+        html = templates.magicLink(verificationLink(tokenHash, 'invite'))
         break
       }
-
       case 'email_change': {
-        // Secure email change: envia para o email atual (token) e novo email (token_new)
-        const tokenNew = email_data.token_new || ''
         const tokenHashNew = email_data.token_hash_new || ''
-        const newEmail = user.new_email || ''
-
-        if (tokenHashNew && newEmail) {
-          // Envia para o email atual (confirmação de saída)
-          const currentLink = `${siteUrl}/auth/v1/verify?token=${tokenHashNew}&type=email_change&redirect_to=${encodeURIComponent(redirectTo)}`
-          await sendEmail(apiKey, fromEmail, toEmail, 'Confirme a alteração de e-mail - CLUB DK', templates.emailChange(currentLink))
-
-          // Envia para o novo email (confirmação de entrada)
-          const newLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=email_change&redirect_to=${encodeURIComponent(redirectTo)}`
-          await sendEmail(apiKey, fromEmail, newEmail, 'Confirme seu novo e-mail - CLUB DK', templates.emailChange(newLink))
-
-          console.log('[send-auth-hook] email_change: enviado para', toEmail, 'e', newEmail)
-          return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        } else {
-          // Sem secure email change: apenas um email para o novo endereço
-          const changeLink = `${siteUrl}/auth/v1/verify?token=${tokenHash}&type=email_change&redirect_to=${encodeURIComponent(redirectTo)}`
-          subject = 'Confirme seu novo e-mail - CLUB DK'
-          html = templates.emailChange(changeLink)
+        const newEmail = user.new_email
+        if (typeof newEmail !== 'string' || !newEmail) {
+          return new Response(JSON.stringify({ error: 'Invalid email change payload' }), {
+            status: 400, headers: { 'Content-Type': 'application/json' },
+          })
         }
-        break
+        // Os nomes dos hashes são invertidos no contrato oficial do Supabase.
+        const newLink = verificationLink(tokenHash, 'email_change')
+        if (tokenHashNew) {
+          const currentLink = verificationLink(tokenHashNew, 'email_change')
+          await sendEmail(apiKey, fromEmail, toEmail, 'Confirme a alteração de e-mail - CLUB DK', templates.emailChange(currentLink), `${deliveryKey}-current`)
+        }
+        await sendEmail(apiKey, fromEmail, newEmail, 'Confirme seu novo e-mail - CLUB DK', templates.emailChange(newLink), `${deliveryKey}-new`)
+        console.log('[send-auth-hook] Verified email change delivery completed')
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
-
       case 'reauthentication': {
+        if (typeof token !== 'string' || !/^\d{6,10}$/.test(token)) {
+          return new Response(JSON.stringify({ error: 'Invalid verification code' }), {
+            status: 400, headers: { 'Content-Type': 'application/json' },
+          })
+        }
         subject = 'Código de verificação - CLUB DK'
-        html = templates.otp(token)
+        html = templates.otp(escapeHtml(token))
         break
       }
-
-      default: {
-        console.warn('[send-auth-hook] tipo desconhecido:', actionType)
-        subject = 'Verificação - CLUB DK'
-        html = templates.otp(token || '------')
-        break
-      }
+      default:
+        return new Response(JSON.stringify({ error: 'Unsupported email action' }), {
+          status: 400, headers: { 'Content-Type': 'application/json' },
+        })
     }
 
-    const result = await sendEmail(apiKey, fromEmail, toEmail, subject, html)
-    if (!result.ok) {
-      console.error('[send-auth-hook] falha ao enviar email:', result.error)
-      return new Response(JSON.stringify({ error: result.error }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-
-    console.log('[send-auth-hook] email enviado com sucesso para:', toEmail, 'tipo:', actionType)
+    await sendEmail(apiKey, fromEmail, toEmail, subject, html, `${deliveryKey}-primary`)
+    console.log('[send-auth-hook] Verified auth email delivered')
     return new Response(JSON.stringify({}), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     })
 
-  } catch (err: any) {
-    console.error('[send-auth-hook] erro inesperado:', err?.message || err)
-    return new Response(JSON.stringify({ error: err.message || 'Internal server error' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
+  } catch {
+    console.error('[send-auth-hook] Verified request could not be completed')
+    return new Response(JSON.stringify({ error: 'Auth email temporarily unavailable' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     })
   }
 })
 
-async function sendEmail(apiKey: string, from: string, to: string, subject: string, html: string): Promise<{ ok: boolean; error?: string }> {
+async function sendEmail(apiKey: string, from: string, to: string, subject: string, html: string, deliveryKey: string): Promise<void> {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
+      'Idempotency-Key': deliveryKey,
     },
     body: JSON.stringify({ from, to: [to], subject, html }),
+    signal: AbortSignal.timeout(15000),
   })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    console.error('[send-auth-hook] Resend error:', JSON.stringify(data), 'status:', res.status)
-    return { ok: false, error: data?.message || 'Failed to send email' }
-  }
-  console.log('[send-auth-hook] Resend OK, id:', data?.id)
-  return { ok: true }
+  await res.body?.cancel()
+  if (!res.ok) throw new Error('Auth email delivery failed')
 }

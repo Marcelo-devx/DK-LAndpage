@@ -16,6 +16,8 @@
 - Confirmação de pedido: parâmetros de URL não aprovam pagamento e não chamam `finalize_order_payment`. A atualização consulta o estado do servidor.
 - `EmailConfirm`: o parâmetro `confirmation_url` só pode apontar para `/auth/v1/verify` do projeto Supabase. Retorno para a rota implementada `/auth/confirm` da origem atual.
 - `notify-password-change`: destinatário derivado do JWT verificado, nome escapado, sem destinatários arbitrários nem logs de email.
+- `send-auth-hook`: endpoint inativo protegido sem fallback. Sem segredo/provider configurado, retorna 503/auth_hook_disabled antes de ler o payload ou enviar email. Com configuração, exige assinatura Standard Webhooks no corpo bruto, incluindo verificação temporal da biblioteca. Não aceita JWT/chave pública como substituto de assinatura.
+- Links do hook: `/auth/v1/verify` sempre usa SUPABASE_URL de servidor; redirect_to explícito assinado é codificado e validado como URL HTTP(S) sem credenciais, com recuperação em `/reset-password`. Links e OTP são escapados para HTML, sem logs de email, tokens ou URLs. Mudança segura de email mantém token_hash_new para email atual/token_hash para novo email, verifica entrega e usa chaves Resend idempotentes por webhook/destinatário. Ações desconhecidas não enviam códigos fictícios.
 - CPF/CNPJ: `CompleteProfilePage` não consulta mais existência de documentos durante digitação nem antes do salvamento. Verifica somente formato local; usa a identidade da sessão para salvar. Falhas de salvamento têm mensagem genérica e não são registradas com dados pessoais.
 - `validate_profile_document_on_save`: guard no banco com lock transacional por documento normalizado, conferindo exclusividade de perfis completos na conclusão/alteração. Perfis importados incompletos continuam não bloqueando cadastro; duplicatas históricas inalteradas não são removidas nem reescritas. Não foi criado índice único que exigisse deduplicar dados existentes. Concorrência sob READ COMMITTED é serializada pelo lock; não houve teste de duas gravações reais.
 - `check_cpf_exists`: consulta reservada a service_role/admin/gerentes não bloqueados; clientes comuns não recebem mais resultado de existência. As regras de exclusão de perfis incompletos foram mantidas para os chamadores administrativos.
@@ -46,26 +48,33 @@ RPCs novos: `begin_store_mp_attempt` e `settle_store_mp_payment`, executáveis s
 - `send-order-email` não aceita mais `{order_id,event_type}` sem prova privada. O trigger SQL foi ajustado; qualquer chamador externo que disparasse emails diretamente precisa usar a fila autorizada. Workflows externos n8n/outros aplicativos não estão disponíveis para inspeção nesta conversa e não foram testados.
 - Entregas falhadas/sem resposta podem ser reenfileiradas pelo RPC autorizado `retry_store_order_email`, com a mesma chave idempotente dentro de 23 horas. Entregas presas em `processing` ou fora da janela exigem conciliação manual; não há scheduler novo de retries.
 
-## Pendências — não declarar auditoria encerrada
+## Limites de verificação e pré-requisitos de futuras ativações
 
-1. **`send-auth-hook` bloqueado por configuração:** usuário confirmou que ainda não configurou o segredo por não entender a diferença para o Resend. `SEND_EMAIL_HOOK_SECRET` não consta na lista disponível. O endpoint ativo não foi alterado para fail-closed sem esse segredo, pois isso interromperia emails caso o hook esteja habilitado. Continuam pendentes remover o fallback, corrigir links para origem Supabase, escape HTML e logs. Documentação oficial foi consultada: mudança segura de email usa token_hash_new para email atual e token_hash para novo email; não inverter com base apenas no sufixo.
-2. **Implantação:** sondas HTTP retornaram versão antiga de get-order-public e process-mercadopago-payment; a nova issue-order-access retornou função inexistente. Portanto, não afirmar que as proteções locais das Edge Functions estão ativas em produção. A publicação gerenciada ocorre fora dos testes de build; precisa ser rechecado o runtime após a finalização. Não foram encontrados logs de implantação que expliquem o estado.
-3. Conferir/ajustar chamadores de outros aplicativos e n8n para novos contratos de autorização/provas de convidados. Inventário do repositório/SQL concluído, mas não há acesso aos workflows externos. Não houve teste ponta a ponta.
-4. Validar envio de emails pelo novo trigger em ambiente controlado autorizado. Nenhum email foi enviado em testes. Validação de CPF concorrente com gravações reais e emissão/uso real de prova não foram executadas para respeitar a restrição de não criar/modificar dados de clientes em testes.
-5. Antes da ativação do cartão: configurar `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET` nos secrets do Supabase e chave pública do SDK no cadastro permitido; configurar webhook de pagamentos com assinatura no Mercado Pago. Essas credenciais não constam na lista disponível. Não colocar access token no navegador/app_settings público. A ativação continua exigindo autorização explícita.
-6. Validar assinatura/retries/idempotência e retornos aprovado/recusado/em análise em ambiente de teste autorizado, incluindo notificação oficial assinada.
-7. Revisar conciliação de pagamentos tardios em pedidos cancelados e operações administrativas concorrentes antes de ativar. Reembolso automático, débito, IPN legado/merchant_order e mudanças no A5 não foram implementados.
+- O usuário mostrou Authentication → Auth Hooks sem nenhum hook configurado. O inventário de código confirmou cadastro e recuperação chamando `send-email-via-resend` diretamente por `generate-token`/`forgot-password`; não chamam `send-auth-hook`. Portanto não é necessário gerar SEND_EMAIL_HOOK_SECRET nem criar um hook para manter o fluxo atual. A orientação anterior para configurar um hook deixou de ser um bloqueio desta correção.
+- A pendência de assinatura/links foi resolvida: hook inativo fechado por padrão. A versão publicada foi confirmada por POST com corpo vazio retornando 503 e código auth_hook_disabled, sem destinatários/envios. Nenhuma configuração externa é necessária para fechar o endpoint atual.
+- As nove funções da etapa anterior tiveram publicação gerenciada reportada como concluída. Novas sondas confirmaram respostas das sete funções testadas conforme o contrato atualizado, substituindo os resultados antigos de runtime divergente registrados abaixo como histórico.
+- Inventário dos chamadores do repositório/SQL concluído. Workflows n8n/outros aplicativos não estão disponíveis para inspeção; não houve teste ponta a ponta externo. Chamadores externos precisam usar os contratos documentados, sem receber uma declaração de compatibilidade que não foi testada.
+- Envio real pelo novo trigger, duas gravações concorrentes de CPF e emissão/uso de prova com pedidos reais não foram executados para respeitar a restrição de não alterar dados de clientes em testes.
+- Cartão permanece bloqueado. Sua ativação futura exige credenciais Mercado Pago, chave pública, configuração de webhook assinado, autorização explícita e testes controlados de conciliação/idempotência, incluindo pagamento tardio em pedido cancelado. Não foram implementados reembolso automático, débito, IPN legado/merchant_order nem alterações no A5.
 
-### Configuração do hook sem trocar o Resend
+### Hook opcional — não ativar para corrigir o fluxo atual
 
-O Resend continua enviando os emails, usando a RESEND_API_KEY existente. O segredo do hook é outro: ele permite verificar que o pedido de envio veio do Supabase Auth.
+O Resend e sua RESEND_API_KEY existente continuam sendo usados pelo fluxo direto. Nenhum Auth Hook foi criado/ativado e nenhuma credencial foi alterada.
 
-1. No projeto atual, abrir Authentication → Hooks → Send Email. Usar o hook existente que aponta para `https://jrlozhhvwqfmjtkmvukf.supabase.co/functions/v1/send-auth-hook`. Se não existir, conferir o fluxo atual antes de criar/ativar outro hook.
-2. Gerar/copiar o segredo de assinatura do hook e salvar a configuração do hook. Não trocar a chave Resend.
-3. Em Edge Functions → Manage Secrets, salvar `SEND_EMAIL_HOOK_SECRET` com o valor completo gerado no passo anterior, no mesmo projeto.
-4. Confirmar apenas que foi salvo; nunca colar o valor no chat. Depois verificar sua presença e concluir a alteração do handler e testes de assinatura sem destinatários reais.
+Somente se houver uma decisão futura de migrar para Supabase Send Email Hook será necessário gerar o segredo no Auth Hooks e salvar SEND_EMAIL_HOOK_SECRET em Edge Functions, usando o mesmo valor. Antes dessa ativação, testar assinatura válida/inválida e entregas com o provedor em ambiente autorizado. Isso não é uma ação exigida do usuário para concluir a proteção atual.
 
 ## Verificação realizada
+
+### Rechecagem após publicação
+
+- TypeScript do workspace passou após a correção do hook.
+- get-order-public: GET com ID 0 retornou 400/Pedido inválido, conforme o novo contrato.
+- issue-order-access, get-order-details, send-order-email, dispatch-webhook e log-integration: POST anônimo com corpo vazio retornou 403/Acesso negado.
+- process-mercadopago-payment: POST vazio retornou 503/card_payment_maintenance, sem dados de pedido/cartão/pagador e antes de processamento de cobrança.
+- send-auth-hook: POST vazio retornou 503/auth_hook_disabled da nova versão publicada, sem destinatário e sem envio. A configuração de Auth Hooks vazia e os chamadores diretos de Resend foram conferidos; nenhum hook foi ativado.
+- Nenhum teste de assinatura válida/entrega real do hook foi executado: ele está inativo, sem configuração de assinatura, e ativá-lo não faz parte desta correção. Validação positiva de integrações externas/negócio continua não verificada, conforme os limites acima.
+
+### Histórico de verificações anteriores
 
 - TypeScript do workspace passou sem erros.
 - Verificadas colunas dos contratos usados, RLS/grants das quatro tabelas privadas e grants dos RPCs de pagamentos.

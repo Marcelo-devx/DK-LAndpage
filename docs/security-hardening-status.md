@@ -1,5 +1,7 @@
 # Correções de segurança — estado da retomada
 
+> Atualização após autorização: consulte [Mitigações aplicadas](security-mitigation-rollout.md). O documento abaixo registra as etapas anteriores; os estados antigos de estoque, bônus, resposta pública e notificação de senha foram parcialmente substituídos pelas correções descritas nesse repasse. CAPTCHA/idempotência de checkout e validação externa continuam pendentes.
+
 ## Limites preservados
 
 - `trigger-integration` (A5) não foi modificado.

@@ -4,8 +4,10 @@ import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { verifyTurnstile } from '../_shared/turnstile.ts';
+import { sha256 } from '../_shared/store-auth.ts';
 
 declare const Deno: { env: { get: (name: string) => string | undefined } };
+declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -69,59 +71,74 @@ serve(async (req: Request) => {
     const admin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    const { data: userId, error: lookupError } = await admin.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
-    if (lookupError) throw new Error('Account lookup unavailable');
-    if (!userId) return accepted();
-
-    const [{ data: profile, error: profileError }, { data: blocked, error: blockedError }] = await Promise.all([
-      admin.from('profiles').select('is_blocked').eq('id', userId).maybeSingle(),
-      admin.from('security_blocked_accounts').select('user_id').eq('user_id', userId).maybeSingle(),
-    ]);
-    if (profileError || blockedError) throw new Error('Eligibility check unavailable');
-    if (!profile || profile.is_blocked || blocked) return accepted();
-
-    const { data: claimed, error: claimError } = await admin.rpc('claim_password_recovery_request', { p_user_id: userId });
-    if (claimError) throw new Error('Recovery cooldown unavailable');
-    if (!claimed) return accepted();
-
-    const { data: link, error: linkError } = await admin.auth.admin.generateLink({
-      type: 'recovery', email: cleanEmail, options: { redirectTo: callback.href },
+    // Mesmo cooldown para emails existentes/inexistentes, antes da consulta de conta.
+    const { data: requestClaimed, error: requestError } = await admin.rpc('claim_signup_request', {
+      p_email_hash: await sha256(`recovery:${cleanEmail}`),
     });
-    if (linkError || !link.properties?.action_link) throw new Error('Recovery link generation failed');
-    const actionLink = new URL(link.properties.action_link);
-    // O Auth valida a allowlist de redirects. Não enviar links que caiam no Site URL de fallback.
-    if (actionLink.origin !== new URL(supabaseUrl).origin ||
-        actionLink.pathname !== '/auth/v1/verify' ||
-        actionLink.searchParams.get('type') !== 'recovery' ||
-        actionLink.searchParams.get('redirect_to') !== callback.href) {
-      let returnedCallbackOrigin: string | null = null;
-      let returnedCallbackPath: string | null = null;
-      try {
-        const returnedCallback = new URL(actionLink.searchParams.get('redirect_to') || '');
-        returnedCallbackOrigin = returnedCallback.origin;
-        returnedCallbackPath = returnedCallback.pathname;
-      } catch { /* Callback ausente ou inválido; não registrar seu conteúdo. */ }
-      console.error('[forgot-password] Recovery callback not accepted by Auth', {
-        authOriginMatches: actionLink.origin === new URL(supabaseUrl).origin,
-        actionPathMatches: actionLink.pathname === '/auth/v1/verify',
-        recoveryTypeMatches: actionLink.searchParams.get('type') === 'recovery',
-        callbackMatches: actionLink.searchParams.get('redirect_to') === callback.href,
-        expectedAuthOrigin: new URL(supabaseUrl).origin,
-        returnedAuthOrigin: actionLink.origin,
-        returnedActionPath: actionLink.pathname,
-        requestedCallbackOrigin: callback.origin,
-        requestedCallbackPath: callback.pathname,
-        returnedCallbackOrigin,
-        returnedCallbackPath,
+    if (requestError) throw new Error('Request cooldown unavailable');
+    if (!requestClaimed) return accepted();
+
+    const deliverRecovery = async () => {
+      const { data: userId, error: lookupError } = await admin.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
+      if (lookupError) throw new Error('Account lookup unavailable');
+      if (!userId) return accepted();
+
+      const [{ data: profile, error: profileError }, { data: blocked, error: blockedError }] = await Promise.all([
+        admin.from('profiles').select('is_blocked').eq('id', userId).maybeSingle(),
+        admin.from('security_blocked_accounts').select('user_id').eq('user_id', userId).maybeSingle(),
+      ]);
+      if (profileError || blockedError) throw new Error('Eligibility check unavailable');
+      if (!profile || profile.is_blocked || blocked) return accepted();
+
+      const { data: claimed, error: claimError } = await admin.rpc('claim_password_recovery_request', { p_user_id: userId });
+      if (claimError) throw new Error('Recovery cooldown unavailable');
+      if (!claimed) return accepted();
+
+      const { data: link, error: linkError } = await admin.auth.admin.generateLink({
+        type: 'recovery', email: cleanEmail, options: { redirectTo: callback.href },
       });
-      return ownRequest ? json({ error: 'O endereço de recuperação desta loja precisa ser autorizado no Supabase.' }, 503) : accepted();
-    }
+      if (linkError || !link.properties?.action_link) throw new Error('Recovery link generation failed');
+      const actionLink = new URL(link.properties.action_link);
+      // O Auth valida a allowlist de redirects. Não enviar links que caiam no Site URL de fallback.
+      if (actionLink.origin !== new URL(supabaseUrl).origin ||
+          actionLink.pathname !== '/auth/v1/verify' ||
+          actionLink.searchParams.get('type') !== 'recovery' ||
+          actionLink.searchParams.get('redirect_to') !== callback.href) {
+        let returnedCallbackOrigin: string | null = null;
+        let returnedCallbackPath: string | null = null;
+        try {
+          const returnedCallback = new URL(actionLink.searchParams.get('redirect_to') || '');
+          returnedCallbackOrigin = returnedCallback.origin;
+          returnedCallbackPath = returnedCallback.pathname;
+        } catch { /* Callback ausente ou inválido; não registrar seu conteúdo. */ }
+        console.error('[forgot-password] Recovery callback not accepted by Auth', {
+          authOriginMatches: actionLink.origin === new URL(supabaseUrl).origin,
+          actionPathMatches: actionLink.pathname === '/auth/v1/verify',
+          recoveryTypeMatches: actionLink.searchParams.get('type') === 'recovery',
+          callbackMatches: actionLink.searchParams.get('redirect_to') === callback.href,
+          expectedAuthOrigin: new URL(supabaseUrl).origin,
+          returnedAuthOrigin: actionLink.origin,
+          returnedActionPath: actionLink.pathname,
+          requestedCallbackOrigin: callback.origin,
+          requestedCallbackPath: callback.pathname,
+          returnedCallbackOrigin,
+          returnedCallbackPath,
+        });
+        return ownRequest ? json({ error: 'O endereço de recuperação desta loja precisa ser autorizado no Supabase.' }, 503) : accepted();
+      }
 
-    const { data: sent, error: sendError } = await admin.functions.invoke('send-email-via-resend', {
-      body: { to: cleanEmail, subject: 'Redefinir sua senha - DKCWB', type: 'password_reset', resetLink: actionLink.href },
-    });
-    if (sendError || sent?.error || sent?.success !== true) throw new Error('Recovery email delivery failed');
-    console.log('[forgot-password] Recovery link delivered; password unchanged');
+      const { data: sent, error: sendError } = await admin.functions.invoke('send-email-via-resend', {
+        body: { to: cleanEmail, subject: 'Redefinir sua senha - DKCWB', type: 'password_reset', resetLink: actionLink.href },
+      });
+      if (sendError || sent?.error || sent?.success !== true) throw new Error('Recovery email delivery failed');
+      console.log('[forgot-password] Recovery link delivered; password unchanged');
+      return accepted();
+    };
+
+    if (ownRequest) return await deliverRecovery();
+    EdgeRuntime.waitUntil(deliverRecovery().catch(() => {
+      console.error('[forgot-password] Background recovery delivery unavailable');
+    }));
     return accepted();
   } catch {
     // Falhas de entrega também não revelam contas em solicitações públicas.

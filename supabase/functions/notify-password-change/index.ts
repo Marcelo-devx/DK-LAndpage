@@ -1,19 +1,14 @@
 // @ts-ignore
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
-import { sameSecret, sha256, storeAdmin, storeCors, storeJson } from '../_shared/store-auth.ts';
-
-declare const Deno: { env: { get(name: string): string | undefined } };
+import { sha256, storeAdmin, storeCors, storeJson } from '../_shared/store-auth.ts';
 
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: storeCors });
   if (req.method !== 'POST') return storeJson({ error: 'Method not allowed' }, 405);
 
-  // JWT de cliente, inclusive da equipe, não autoriza solicitar este aviso.
-  const bearer = req.headers.get('Authorization')?.match(/^Bearer\s+([^\s]+)$/i)?.[1] || '';
-  if (!await sameSecret(bearer, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '')) {
-    return storeJson({ error: 'Acesso negado.' }, 401);
-  }
-
+  // A capacidade aleatória de 256 bits autoriza somente o evento privado correspondente.
+  // O trigger Auth a transmite por pg_net sem expor uma credencial service_role no banco.
+  // JWT de cliente/equipe e ID do evento, por si só, nunca autorizam um envio.
   const body = await req.json().catch(() => null);
   if (typeof body?.eventId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(body.eventId) ||
       typeof body?.deliveryToken !== 'string' || !/^[a-f0-9]{64}$/.test(body.deliveryToken)) {

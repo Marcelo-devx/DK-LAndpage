@@ -6,6 +6,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { verifyTurnstile } from '../_shared/turnstile.ts';
 
 declare const Deno: any;
+declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -43,31 +44,35 @@ serve(async (req: Request) => {
     const { data: claimed, error: claimError } = await supabase.rpc('claim_signup_request', { p_email_hash: emailHash });
     if (claimError) throw claimError;
     if (!claimed) return json({ error: 'Too many requests. Aguarde um minuto.' }, 429);
-    const { data: exists, error: existsError } = await supabase.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
-    if (existsError) throw existsError;
-    if (exists) return json({ success: true });
 
-    const { error: invalidateError } = await supabase.from('email_links').update({ used: true })
-      .eq('email', cleanEmail).eq('type', 'signup_otp').eq('used', false);
-    if (invalidateError) throw invalidateError;
-    const random = crypto.getRandomValues(new Uint32Array(1))[0];
-    const code = String(100000 + random % 900000);
-    const { error: insertError } = await supabase.from('email_links').insert({
-      email: cleanEmail, token: code, type: 'signup_otp', used: false,
-      expires_at: new Date(Date.now() + 600000).toISOString(),
-    });
-    if (insertError) throw insertError;
-
-    // O código nunca é retornado ao navegador; somente o destinatário recebe a prova de acesso ao e-mail.
-    const { data: sent, error: sendError } = await supabase.functions.invoke('send-email-via-resend', {
-      body: { to: cleanEmail, subject: 'Seu código de verificação - DKCWB', type: 'otp', code },
-    });
-    if (sendError || sent?.error) {
-      await supabase.from('email_links').delete().eq('email', cleanEmail).eq('type', 'signup_otp').eq('token', code);
-      console.error('[generate-token] Email delivery failed');
-      return json({ error: 'Erro ao enviar e-mail. Tente novamente.' }, 502);
-    }
-    console.log('[generate-token] Signup verification email sent');
+    // A resposta pública não espera a consulta de conta nem o provedor de email.
+    EdgeRuntime.waitUntil((async () => {
+      try {
+        const { data: exists, error: existsError } = await supabase.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
+        if (existsError) throw existsError;
+        if (exists) return;
+        const { error: invalidateError } = await supabase.from('email_links').update({ used: true })
+          .eq('email', cleanEmail).eq('type', 'signup_otp').eq('used', false);
+        if (invalidateError) throw invalidateError;
+        const random = crypto.getRandomValues(new Uint32Array(1))[0];
+        const code = String(100000 + random % 900000);
+        const { error: insertError } = await supabase.from('email_links').insert({
+          email: cleanEmail, token: code, type: 'signup_otp', used: false,
+          expires_at: new Date(Date.now() + 600000).toISOString(),
+        });
+        if (insertError) throw insertError;
+        const { data: sent, error: sendError } = await supabase.functions.invoke('send-email-via-resend', {
+          body: { to: cleanEmail, subject: 'Seu código de verificação - DKCWB', type: 'otp', code },
+        });
+        if (sendError || sent?.success !== true) {
+          await supabase.from('email_links').delete().eq('email', cleanEmail).eq('type', 'signup_otp').eq('token', code);
+          throw new Error('Email delivery failed');
+        }
+        console.log('[generate-token] Signup verification email sent');
+      } catch {
+        console.error('[generate-token] Background verification delivery unavailable');
+      }
+    })());
     return json({ success: true });
   } catch {
     console.error('[generate-token] Request failed');

@@ -3,7 +3,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
-import { sha256 } from '../_shared/store-auth.ts';
 
 declare const Deno: any;
 
@@ -144,25 +143,8 @@ serve(async (req) => {
       console.log('[update-password-admin] Profile flag cleared');
     }
 
-    // Somente uma atualização confirmada acima pode produzir este evento privado.
-    // A prova nunca retorna ao navegador; falha de email não desfaz a senha salva.
-    try {
-      const deliveryToken = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-      const { data: event, error: eventError } = await supabase.from('password_change_notifications')
-        .insert({ user_id: userId, token_hash: await sha256(deliveryToken) }).select('id').single();
-      if (eventError || !event) throw new Error('Notification event unavailable');
-      const { data: notification, error: notifyError } = await supabase.functions.invoke('notify-password-change', {
-        body: { eventId: event.id, deliveryToken },
-      });
-      if (notifyError || notification?.ok !== true) {
-        console.error('[update-password-admin] Password changed; notification unavailable');
-      } else {
-        console.log('[update-password-admin] Event notification completed');
-      }
-    } catch {
-      console.error('[update-password-admin] Password changed; notification unavailable');
-    }
-
+    // O trigger de auth.users enfileira a notificação de todos os caminhos de troca.
+    // Não criar um segundo evento aqui; falha de email não desfaz a senha salva.
     return ok({ success: true });
 
   } catch {

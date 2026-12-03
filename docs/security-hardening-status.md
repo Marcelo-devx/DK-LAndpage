@@ -109,5 +109,24 @@ Somente se houver uma decisão futura de migrar para Supabase Send Email Hook se
 
 - Nenhuma alteração/republicação/teste de `trigger-integration`, `dispatch-webhook`, outros chamadores n8n ou chamada Pix. Checkout, frete, estoque, cupons e pontos não foram reescritos nesta etapa. Mercado Pago permanece bloqueado.
 - Não foram feitos pedidos, cobranças, usuários, emails, uploads, emissão de provas ou gravações de estoque para testes.
-- Abuso do checkout anônimo, notificações desvinculadas de evento real, concorrência dos bônus, intenção de visibilidade de catálogo/motoristas e regra comercial de endereço permanecem pendentes. Não foram fechados por suposição nem por bloqueio do convidado.
+- Abuso do checkout anônimo, notificações desvinculadas de evento real, concorrência dos bônus, intenção de visibilidade de catálogo/motoristas e regra comercial de endereço permanecem pendentes nesta revisão. A seção seguinte atualiza o estado da notificação de senha. Os demais pontos não foram fechados por suposição nem por bloqueio do convidado.
 - DK - ADM e fontes implantadas não foram inspecionados nesta etapa; não afirmar compatibilidade ponta a ponta ou segurança total. Alterações de Edge Functions seguem publicação gerenciada; TypeScript/build do frontend não comprovam execução Deno ou entrega real.
+
+## Notificação vinculada à troca de senha e revisão somente-leitura do checkout
+
+### Implementado
+
+- Nova tabela privada `password_change_notifications`: UUID de evento, vínculo com auth.users, hash de prova aleatória de 256 bits, validade de dez minutos e estados queued/processing/sent/failed. RLS habilitada, sem acesso PUBLIC/anon/authenticated; service_role com CRUD. Nenhum evento de teste foi inserido.
+- `update-password-admin` cria o evento somente após resposta de sucesso da API Auth na atualização da senha. A prova é enviada apenas entre funções internas; nunca é devolvida ao navegador ou registrada em logs. Falha de criação/envio do evento não muda o sucesso de uma senha já salva.
+- `notify-password-change` não aceita mais JWT de cliente/equipe para solicitar email. Exige credencial interna e prova correspondente ao evento. UPDATE condicional em queued faz claim atômico: repetição, concorrência, expiração e token errado não liberam outro envio. Destinatário vem da conta vinculada ao evento, não de campos arbitrários da requisição.
+- `send-email-via-resend`: chave Resend idempotente por evento de senha; nome do template é escapado. Outros tipos de email e suas chamadas não foram substituídos.
+- Resultado do serviço de email deve ser `success:true`. A entrega só é marcada como sent após confirmação. Falhas ficam failed ou processing em caso de interrupção, sem retry automático; entrega real não é garantida. São permitidas notificações distintas para alterações de senha distintas realmente concluídas.
+- Verificados RLS/grants e negativas de SELECT sob anon/authenticated com LIMIT 0, sem retornar dados. Sem teste positivo de senha, email, prova real, concorrência ou Resend; execução publicada das três funções não foi reconfirmada.
+
+### Checkout: achados de leitura, nenhuma alteração
+
+- A interface local Pix exige sessão e chama `create_pending_order_from_local_cart`. Os dois overloads desse RPC negam EXECUTE a anon. O botão desabilitado/isSubmitting da interface não é um limite de API.
+- `create_order` e `create_guest_order` continuam executáveis por anon/authenticated. As definições lidas calculam preços/frete no banco e deduzem estoque com UPDATE condicional `stock_quantity >= quantidade`, abortando em insuficiência. Portanto não foi constatado o bypass simples de estoque negativo nesses caminhos.
+- Nas definições e nos triggers habilitados de orders inspecionados, não foi encontrado CAPTCHA, cooldown ou limite de pedidos pendentes para a criação como convidado. Risco residual: chamadas públicas automatizadas podem criar pedidos pendentes e reservar estoque; não foi demonstrado por criação de pedidos nem testado em carga.
+- RPCs de bônus de ticket/recorrência/indicação/aniversário e auxiliares de decremento de estoque inspecionados não têm EXECUTE para anon/authenticated. Isso reduz chamadas diretas, mas não comprova idempotência/concorrência dos triggers. A revisão de bônus permanece pendente.
+- Checkout, triggers de pedidos, frete, estoque, pontos e integrações n8n/Pix não foram alterados nem executados. Mercado Pago continua bloqueado. Workflows externos e DK - ADM não foram testados.

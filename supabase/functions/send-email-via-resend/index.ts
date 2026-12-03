@@ -282,7 +282,13 @@ serve(async (req) => {
 
     let body: any = {}
     try { body = await req.json() } catch { body = {} }
-    const { to, subject, type, code, resetLink, html, newPassword } = body
+    const { to, subject, type, code, resetLink, html, newPassword, name, passwordChangeEventId } = body
+    if (passwordChangeEventId !== undefined && (type !== 'password_changed' || typeof passwordChangeEventId !== 'string' ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(passwordChangeEventId))) {
+      return new Response(JSON.stringify({ error: 'Invalid password change event' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     console.log('[send-email-via-resend] Authorized delivery requested')
 
@@ -310,7 +316,7 @@ serve(async (req) => {
           emailHtml = templates.completeProfile(resetLink || '#', to)
           break
         case 'password_changed':
-          emailHtml = templates.passwordChanged(code || 'Usuário')
+          emailHtml = templates.passwordChanged(String(name || code || 'Usuário').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!)))
           break
         default:
           console.log('[send-email-via-resend] type desconhecido, usando template otp como fallback')
@@ -323,6 +329,7 @@ serve(async (req) => {
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
+        ...(passwordChangeEventId ? { 'Idempotency-Key': `password-changed/${passwordChangeEventId}` } : {}),
       },
       body: JSON.stringify({
         from: fromEmail,

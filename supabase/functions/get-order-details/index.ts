@@ -1,4 +1,4 @@
-// redeploy: 2026-12-02T12:22:53.761Z — republicação solicitada; disponibilidade verificada separadamente
+// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore

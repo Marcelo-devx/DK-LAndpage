@@ -1,10 +1,10 @@
-// redeploy: 2026-12-02T12:22:53.761Z — republicação solicitada; disponibilidade verificada separadamente
+// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 
 declare const Deno: any;
 
-const REDEPLOY_TIMESTAMP = '2026-12-02T12:22:53.761Z';
+const REDEPLOY_TIMESTAMP = '2026-12-03T16:38:07.106Z';
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

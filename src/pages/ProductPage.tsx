@@ -255,7 +255,7 @@ const ProductPage = () => {
 
       // Buscar avaliações aprovadas do produto
       const { data: reviewsData } = await supabase
-        .from('reviews')
+        .from('public_product_reviews')
         .select('id, rating, comment, created_at')
         .eq('product_id', id)
         .eq('is_approved', true)

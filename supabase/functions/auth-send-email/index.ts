@@ -20,9 +20,8 @@ serve(async (req) => {
     const { user, email_data } = body
 
     const emailType = email_data?.email_action_type || ''
-    const userEmail = user?.email || ''
 
-    console.log('[auth-send-email] hook chamado:', JSON.stringify({ emailType, userEmail, hasUser: !!user }))
+    console.log('[auth-send-email] hook chamado:', JSON.stringify({ emailType, hasUser: !!user }))
 
     // Tipos de email que o Supabase pode enviar nativamente:
     // signup, recovery, invite, magiclink, email_change, reauthentication
@@ -31,7 +30,7 @@ serve(async (req) => {
     // O nosso fluxo de "forgot-password" já envia a senha temporária via Resend.
     // Retornamos sucesso sem fazer nada para suprimir o email nativo.
     if (emailType === 'recovery') {
-      console.log('[auth-send-email] tipo recovery interceptado — suprimindo email nativo do Supabase para:', userEmail)
+      console.log('[auth-send-email] tipo recovery interceptado — suprimindo email nativo do Supabase')
       return new Response(JSON.stringify({ success: true, suppressed: true }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

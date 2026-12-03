@@ -122,7 +122,7 @@ serve(async (req) => {
     // NOVO: aceitar email como fallback para encontrar o pedido
     const email: string | null = (body.email || body.email_address || body.customer_email || null);
 
-    console.log('[find-order-by-phone] Request', { rawPhone, orderId, hasEmail: !!email });
+    console.log('[find-order-by-phone] Request', { hasPhone: !!rawPhone, orderId, hasEmail: !!email });
 
     if (!rawPhone && !email) {
       return new Response(JSON.stringify({ error: 'Campo "phone" ou "email" é obrigatório.' }), {
@@ -133,7 +133,7 @@ serve(async (req) => {
 
     // ── Normalização do telefone ───────────────────────────────────────────────
     const phoneVariants = rawPhone ? normalizePhone(rawPhone) : [];
-    console.log('[find-order-by-phone] Phone variants', phoneVariants);
+    console.log('[find-order-by-phone] Phone variants', { count: phoneVariants.length });
 
     // ── Busca no banco ────────────────────────────────────────────────────────
     // Usa a função SQL que trata todas as variações de telefone + email como fallback
@@ -164,11 +164,9 @@ serve(async (req) => {
           .single();
 
         if (orderById) {
-          const phoneInOrder = (orderById.shipping_address?.phone || '').replace(/\D/g, '');
           console.log('[find-order-by-phone] Order found by ID but phone/email mismatch', {
             orderId,
-            phoneInOrder,
-            phoneVariants,
+            phoneVariantCount: phoneVariants.length,
             hasEmail: !!email,
           });
           return new Response(JSON.stringify({

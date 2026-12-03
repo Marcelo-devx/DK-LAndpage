@@ -73,14 +73,18 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         })
       }
-      const { data: profile } = await supabaseAnon.from('profiles').select('role').eq('id', user.id).single()
+      const authenticatedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+      })
+      const { data: profile } = await authenticatedClient.from('profiles').select('role').eq('id', user.id).single()
       if (!profile || profile.role !== 'adm') {
         return new Response(JSON.stringify({ error: 'Acesso negado.' }), {
           status: 403,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         })
       }
-      console.log('[update-order-status] authorized via admin JWT', user.email)
+      console.log('[update-order-status] authorized via admin JWT')
     } else {
       console.error('[update-order-status] no valid credentials')
       return new Response(JSON.stringify({ error: 'Acesso negado. Requer autenticação.' }), {

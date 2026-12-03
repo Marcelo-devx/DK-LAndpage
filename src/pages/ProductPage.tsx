@@ -211,7 +211,7 @@ const ProductPage = () => {
 
       const { data: productData, error } = await supabase
         .from('products')
-        .select('*')
+        .select('id, name, description, price, pix_price, image_url, stock_quantity, category, brand, sub_category, sku')
         .eq('id', id)
         .eq('is_visible', true)
         .single();

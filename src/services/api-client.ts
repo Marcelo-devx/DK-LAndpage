@@ -12,7 +12,7 @@ export const apiClient = {
       // para garantir que a regra de negócio/filtragem aconteça no server-side.
       let query = supabase
         .from('products')
-        .select('*')
+        .select('id, name, price, pix_price, image_url, category, sub_category, brand, description, stock_quantity')
         .eq('is_visible', true)
         .gt('stock_quantity', 0);
 
@@ -46,7 +46,7 @@ export const apiClient = {
     getById: async (id: string): Promise<Product | null> => {
       const { data, error } = await supabase
         .from('products')
-        .select('*')
+        .select('id, name, price, pix_price, image_url, category, sub_category, brand, description, stock_quantity')
         .eq('id', id)
         .single();
 

@@ -50,6 +50,7 @@ interface Coupon {
   user_coupon_id: number;
   name: string;
   discount_value: number;
+  discount_type: string;
   minimum_order_value: number;
   expires_at: string;
 }
@@ -257,8 +258,11 @@ const CheckoutPage = () => {
   }, [paymentMethod]);
 
   const subtotal = items.reduce((acc, item) => acc + getItemPrice(item) * item.quantity, 0);
-  const discount = selectedCoupon?.discount_value ?? 0;
-  const total = Math.max(0, subtotal - discount + shippingCost) + donationAmount;
+  const hasShippingCoupon = selectedCoupon?.discount_type === 'shipping' || selectedCoupon?.discount_type === 'free_shipping';
+  const couponDiscount = hasShippingCoupon ? 0 : selectedCoupon?.discount_type === 'percentage'
+    ? subtotal * selectedCoupon.discount_value / 100 : selectedCoupon?.discount_value ?? 0;
+  const discount = Math.min(subtotal, Math.max(0, couponDiscount));
+  const total = Math.max(0, subtotal - discount) + shippingCost + donationAmount;
 
   // Refs para subtotal e discount — usados dentro de callbacks sem criar dependências que causem loops
   const subtotalRef = useRef(subtotal);
@@ -372,10 +376,8 @@ const CheckoutPage = () => {
       .select('shipping_price, min_order_value')
       .eq('is_active', true);
     if (!isMountedRef.current || !data) return;
-    const rule = data.find((r: any) => Math.abs(r.shipping_price - base) < 0.01);
-    const qualifies = rule
-      ? effectiveSubtotal >= rule.min_order_value
-      : data.some((r: any) => effectiveSubtotal >= r.min_order_value);
+    const qualifies = hasShippingCoupon || data.some((r: any) =>
+      Number(r.shipping_price) === base && effectiveSubtotal >= Number(r.min_order_value));
     if (qualifies) {
       setShippingCost(0);
       setIsFreeShippingApplied(true);
@@ -383,7 +385,7 @@ const CheckoutPage = () => {
       setShippingCost(base);
       setIsFreeShippingApplied(false);
     }
-  }, []);
+  }, [hasShippingCoupon]);
 
   // ── Helper: aplica endereço de entrega selecionado nos campos do form ──────
   const applyDeliveryAddress = useCallback((addr: DeliveryAddress) => {
@@ -402,17 +404,6 @@ const CheckoutPage = () => {
   // ── Calcula frete diretamente a partir de um endereço (sem depender do watch) ──
   const calculateShippingFromAddress = useCallback(async (neighborhood: string, city: string, cep: string) => {
     if (!isMountedRef.current) return;
-
-    const hasFreeShippingBenefit = selectedBenefits.some(b => b.toLowerCase().includes('frete grátis'));
-    const hasFreeShippingCoupon = selectedCoupon?.name?.toLowerCase().includes('frete');
-
-    if (hasFreeShippingBenefit || hasFreeShippingCoupon) {
-      setShippingCost(0);
-      setIsFreeShippingApplied(true);
-      setIsShippingAvailable(true);
-      setShippingErrorMessage('');
-      return;
-    }
 
     const rawCep = cep.replace(/\D/g, '');
     const hasValidCep = rawCep.length === 8;
@@ -439,17 +430,11 @@ const CheckoutPage = () => {
         // Verifica frete grátis por valor imediatamente
         const effectiveSubtotal = Math.max(0, subtotalRef.current - discountRef.current);
         await applyFreeShippingRules(base, effectiveSubtotal);
-      } else if (isVipRef.current) {
-        baseShippingCostRef.current = 0;
-        setBaseShippingCostState(0);
-        setShippingCost(0);
-        setIsFreeShippingApplied(true);
-        setIsShippingAvailable(true);
-        setShippingErrorMessage('');
       } else {
         baseShippingCostRef.current = 0;
         setBaseShippingCostState(0);
         setShippingCost(0);
+        setIsFreeShippingApplied(false);
         setIsShippingAvailable(false);
         setShippingErrorMessage(
           'Ainda não temos uma taxa de frete cadastrada para este endereço. Fale com a gente pelo WhatsApp para confirmar o valor antes de finalizar a compra.'
@@ -592,7 +577,7 @@ const CheckoutPage = () => {
       const couponIds = rawUserCoupons.map((uc: any) => uc.coupon_id);
       const { data: couponsData } = await supabase
         .from('coupons')
-        .select('id, name, discount_value, minimum_order_value')
+        .select('id, name, discount_value, discount_type, minimum_order_value')
         .in('id', couponIds);
 
       const mergedCoupons = rawUserCoupons
@@ -603,6 +588,7 @@ const CheckoutPage = () => {
             user_coupon_id: uc.id,
             name: coupon.name,
             discount_value: coupon.discount_value,
+            discount_type: coupon.discount_type,
             minimum_order_value: coupon.minimum_order_value,
             expires_at: uc.expires_at,
           };
@@ -817,27 +803,6 @@ const CheckoutPage = () => {
   const calculateShipping = useCallback(async () => {
     if (!isMountedRef.current) return;
 
-    if (deliveryType === 'correios') {
-      baseShippingCostRef.current = 0;
-      setBaseShippingCostState(0);
-      setShippingCost(0);
-      setIsFreeShippingApplied(false);
-      setIsShippingAvailable(true);
-      setShippingErrorMessage('');
-      return;
-    }
-
-    const hasFreeShippingBenefit = selectedBenefits.some(b => b.toLowerCase().includes('frete grátis'));
-    const hasFreeShippingCoupon = selectedCoupon?.name?.toLowerCase().includes('frete');
-
-    if (hasFreeShippingBenefit || hasFreeShippingCoupon) {
-      setShippingCost(0);
-      setIsFreeShippingApplied(true);
-      setIsShippingAvailable(true);
-      setShippingErrorMessage('');
-      return;
-    }
-
     const formValues = getValues();
     const rawCep = (formValues.cep || '').replace(/\D/g, '');
     const hasValidCep = rawCep.length === 8;
@@ -874,17 +839,11 @@ const CheckoutPage = () => {
         // Verifica frete grátis por valor imediatamente
         const effectiveSubtotal = Math.max(0, subtotalRef.current - discountRef.current);
         await applyFreeShippingRules(rate, effectiveSubtotal);
-      } else if (isVipRef.current) {
-        baseShippingCostRef.current = 0;
-        setBaseShippingCostState(0);
-        setShippingCost(0);
-        setIsFreeShippingApplied(true);
-        setIsShippingAvailable(true);
-        setShippingErrorMessage('');
       } else {
         baseShippingCostRef.current = 0;
         setBaseShippingCostState(0);
         setShippingCost(0);
+        setIsFreeShippingApplied(false);
         setIsShippingAvailable(false);
         setShippingErrorMessage(
           'Ainda não temos uma taxa de frete cadastrada para este endereço. Fale com a gente pelo WhatsApp para confirmar o valor antes de finalizar a compra.'
@@ -916,12 +875,9 @@ const CheckoutPage = () => {
   useEffect(() => {
     const base = baseShippingCostRef.current;
     if (base <= 0) return;
-    const hasFreeShippingBenefit = selectedBenefits.some(b => b.toLowerCase().includes('frete grátis'));
-    const hasFreeShippingCoupon = selectedCoupon?.name?.toLowerCase().includes('frete');
-    if (hasFreeShippingBenefit || hasFreeShippingCoupon) return;
     const effectiveSubtotal = Math.max(0, subtotalRef.current - discountRef.current);
     applyFreeShippingRules(base, effectiveSubtotal);
-  }, [subtotal, discount, selectedCoupon, selectedBenefits, applyFreeShippingRules]);
+  }, [subtotal, discount, selectedCoupon, applyFreeShippingRules]);
 
   const handleMobileNextStep = async () => {
     const valid = await trigger([
@@ -1148,12 +1104,15 @@ const CheckoutPage = () => {
 
       syncAddressToProfile(data);
 
-      const { data: orderRow } = await supabase
+      const { data: orderRow, error: amountError } = await supabase
         .from('orders')
         .select('total_price')
         .eq('id', orderId)
         .single();
-      const realAmount = orderRow?.total_price ? Number(orderRow.total_price) : total;
+      const realAmount = Number(orderRow?.total_price);
+      if (amountError || !Number.isFinite(realAmount) || realAmount <= 0) {
+        throw new Error('Não foi possível confirmar o total do pedido. Tente novamente.');
+      }
 
       dismissToast(toastId);
       setCardFormAmount(realAmount);

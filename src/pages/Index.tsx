@@ -82,7 +82,7 @@ const Index = () => {
       // PHASE 1: hero + featured
       const [heroRes, featuredRes] = await Promise.all([
         timed('fetch_hero', Promise.resolve(supabase.from('hero_slides').select('*').eq('is_active', true).order('sort_order'))),
-        timed('fetch_featured', Promise.resolve(supabase.from('products').select('*').eq('is_featured', true).eq('is_visible', true).limit(20))),
+        timed('fetch_featured', Promise.resolve(supabase.from('products').select('id, name, price, pix_price, image_url, stock_quantity, category').eq('is_featured', true).eq('is_visible', true).limit(20))),
       ]);
 
       if (isMountedRef.current) {
@@ -138,7 +138,7 @@ const Index = () => {
       if (!isMountedRef.current) return;
 
       const [productsRes, promosRes, brandsRes, categoriesRes] = await Promise.all([
-          timed('fetch_products', Promise.resolve(supabase.from('products').select('*').eq('is_visible', true).order('created_at', { ascending: false }).limit(40))),
+          timed('fetch_products', Promise.resolve(supabase.from('products').select('id, name, price, pix_price, image_url, stock_quantity, category').eq('is_visible', true).order('created_at', { ascending: false }).limit(40))),
           timed('fetch_promos', Promise.resolve(supabase.from('promotions').select('*').eq('is_active', true).order('created_at', { ascending: false }))),
           timed('fetch_brands', Promise.resolve(supabase.from('brands').select('*').eq('is_visible', true).order('name'))),
           timed('fetch_categories', Promise.resolve(supabase.from('categories').select('name, show_age_restriction').eq('is_visible', true).order('name'))),

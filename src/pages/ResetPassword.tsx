@@ -7,7 +7,7 @@ import { supabase } from '@/integrations/supabase/client';
 
 const ResetPassword = () => {
   const navigate = useNavigate();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<'invalid' | 'timeout' | null>(null);
   const [callback] = useState(() => ({
     query: new URLSearchParams(window.location.search),
     hash: new URLSearchParams(window.location.hash.slice(1)),
@@ -39,12 +39,22 @@ const ResetPassword = () => {
         if (userError || !user) throw new Error('Invalid recovery');
       })();
     }
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      if (mounted) setError('timeout');
+    }, 20000);
     verification.current.then(() => {
-      if (mounted) navigate('/update-password', { replace: true, state: { recovery: true } });
+      window.clearTimeout(timeout);
+      if (mounted && !timedOut) navigate('/update-password', { replace: true, state: { recovery: true } });
     }).catch(() => {
-      if (mounted) setError(true);
+      window.clearTimeout(timeout);
+      if (mounted && !timedOut) setError('invalid');
     });
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+      window.clearTimeout(timeout);
+    };
   }, [callback, navigate]);
 
   return (
@@ -52,11 +62,15 @@ const ResetPassword = () => {
       <Card className="w-full max-w-md bg-slate-900 border-white/10 rounded-3xl text-center text-white">
         <CardHeader>
           {error ? <ShieldAlert className="mx-auto h-10 w-10 text-amber-400" /> : <Loader2 className="mx-auto h-10 w-10 animate-spin text-sky-400" />}
-          <CardTitle>{error ? 'Link inválido ou expirado' : 'Validando sua recuperação'}</CardTitle>
+          <CardTitle>{error === 'timeout' ? 'Não foi possível concluir a validação' : error ? 'Link inválido ou expirado' : 'Validando sua recuperação'}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm text-slate-400">
-            {error ? 'Este link pode ter expirado ou já ter sido utilizado. Solicite um novo link para continuar.' : 'Aguarde enquanto confirmamos o acesso ao seu e-mail.'}
+            {error === 'timeout'
+              ? 'A validação demorou mais que o esperado. Verifique sua conexão e solicite um novo link para tentar novamente.'
+              : error
+                ? 'Este link pode ter expirado ou já ter sido utilizado. Solicite um novo link para continuar.'
+                : 'Aguarde enquanto confirmamos o acesso ao seu e-mail.'}
           </p>
           {error && <Button asChild className="w-full bg-sky-500 hover:bg-sky-400"><Link to="/login?view=forgot_password">Solicitar novo link</Link></Button>}
         </CardContent>

@@ -157,69 +157,52 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
     initializeAuth();
 
-    // Listener único de auth state change
-    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, currentSession) => {
-      logger.log('[AuthContext] Auth state changed:', event, currentSession?.user?.id);
+    const profileTasks = new Set<ReturnType<typeof setTimeout>>();
+    let profileRevision = 0;
 
+    // O SDK aguarda este callback com a sessão bloqueada. Consultas Supabase
+    // precisam começar em outra tarefa, depois que o callback retornar.
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      logger.log('[AuthContext] Auth state changed:', event);
       if (!mounted) return;
 
-      try {
-        setSession(currentSession);
-        setUser(currentSession?.user || null);
+      const previousUserId = currentUserIdRef.current;
+      const userId = currentSession?.user?.id ?? null;
+      currentUserIdRef.current = userId;
+      setSession(currentSession);
+      setUser(currentSession?.user || null);
 
-        if (event === 'SIGNED_IN' && currentSession?.user) {
-          // Ignorar SIGNED_IN se já for o mesmo usuário (evita re-renderizações desnecessárias)
-          if (currentUserIdRef.current === currentSession.user.id) {
-            logger.log('[AuthContext] Ignoring redundant SIGNED_IN for same user');
-            if (mounted) setLoading(false); // ← libera o loading antes de sair
-            return;
-          }
-          try {
-            const userProfile = await fetchProfile(currentSession.user.id);
-            if (mounted) {
-              setProfile(userProfile);
-              setIsAdmin(userProfile?.role === 'adm' || false);
-              setIsGerenteGeral(userProfile?.role === 'gerente_geral' || false);
-            }
-          } catch (profileError) {
-            logger.warn('[AuthContext] Failed to fetch profile on SIGNED_IN - continuing without profile', profileError);
-            if (mounted) {
-              setProfile(null);
-              setIsAdmin(false);
-              setIsGerenteGeral(false);
-            }
-          }
-        } else if (event === 'SIGNED_OUT') {
-          if (mounted) {
-            setProfile(null);
-            setIsAdmin(false);
-            setIsGerenteGeral(false);
-          }
-        } else if (event === 'USER_UPDATED' && currentSession?.user) {
-          try {
-            const userProfile = await fetchProfile(currentSession.user.id);
-            if (mounted) {
-              setProfile(userProfile);
-              setIsAdmin(userProfile?.role === 'adm' || false);
-              setIsGerenteGeral(userProfile?.role === 'gerente_geral' || false);
-            }
-          } catch (profileError) {
-            logger.warn('[AuthContext] Failed to fetch profile on USER_UPDATED - continuing without profile', profileError);
-          }
-        }
-        // TOKEN_REFRESHED e INITIAL_SESSION não fazem nada específico
-        // Mantém o perfil atualizado para evitar desconexão visual
-      } catch (error) {
-        console.error('[AuthContext] Error handling auth state change:', error);
-      } finally {
-        if (mounted) {
-          setLoading(false);
-        }
+      if (event === 'SIGNED_OUT' || previousUserId !== userId) {
+        profileRevision += 1;
+        setProfile(null);
+        setIsAdmin(false);
+        setIsGerenteGeral(false);
       }
+
+      if (userId && (
+        (event === 'SIGNED_IN' && previousUserId !== userId) ||
+        event === 'USER_UPDATED'
+      )) {
+        const revision = ++profileRevision;
+        const task = setTimeout(() => {
+          profileTasks.delete(task);
+          if (!mounted || revision !== profileRevision) return;
+          void fetchProfile(userId).then((userProfile) => {
+            if (!mounted || revision !== profileRevision || currentUserIdRef.current !== userId) return;
+            setProfile(userProfile);
+            setIsAdmin(userProfile?.role === 'adm');
+            setIsGerenteGeral(userProfile?.role === 'gerente_geral');
+          });
+        }, 0);
+        profileTasks.add(task);
+      }
+
+      setLoading(false);
     });
 
     return () => {
       mounted = false;
+      profileTasks.forEach(clearTimeout);
       try {
         authListener?.subscription?.unsubscribe();
       } catch (e) {

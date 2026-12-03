@@ -4,13 +4,10 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 
-declare const Deno: any
+import { claimOrderEmail, escapeHtml } from '../_shared/store-email.ts'
+import { storeCors, storeJson } from '../_shared/store-auth.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-}
+declare const Deno: any
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || 'https://jrlozhhvwqfmjtkmvukf.supabase.co'
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -22,12 +19,12 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 function buildEmailHtml(eventType: string, order: any, items: any[]): { subject: string; html: string } {
   const orderId = order?.id || '?'
   const total = Number(order?.total_price || 0).toFixed(2).replace('.', ',')
-  const customerName = order?.shipping_address?.first_name || 'Cliente'
+  const customerName = escapeHtml(order?.shipping_address?.first_name || 'Cliente')
 
   const itemsHtml = items.map((i: any) => `
     <tr>
-      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;">${i.name_at_purchase || ''}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:center;">${i.quantity || 1}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;">${escapeHtml(i.name_at_purchase || '')}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:center;">${escapeHtml(i.quantity || 1)}</td>
       <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:right;">R$ ${Number(i.price_at_purchase || 0).toFixed(2).replace('.', ',')}</td>
     </tr>
   `).join('')
@@ -115,151 +112,58 @@ function buildEmailHtml(eventType: string, order: any, items: any[]): { subject:
   }
 }
 
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { status: 200, headers: corsHeaders })
-  }
-
-  const requestId = crypto.randomUUID()
-  console.log(`[send-order-email][${requestId}] ${req.method} ${req.url}`)
-
+serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: storeCors });
+  if (req.method !== 'POST') return storeJson({ error: 'Method not allowed' }, 405);
+  let deliveryId: string | null = null;
   try {
-    if (!RESEND_API_KEY) {
-      console.error(`[send-order-email][${requestId}] RESEND_API_KEY not configured`)
-      return new Response(JSON.stringify({ error: 'RESEND_API_KEY not configured' }), {
-        status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
+    const body = await req.json();
+    if (body.event_type === 'keep_alive_ping') return storeJson({ success: false, reason: 'keep_alive' });
+    const claim = await claimOrderEmail(req, body);
+    if (!claim) return storeJson({ error: 'Acesso negado.' }, 403);
+    if (!claim.claimed) return storeJson({ success: false, reason: claim.delivery.sent_at ? 'already_sent' : 'processing' });
+    deliveryId = claim.delivery.id;
+    if (!RESEND_API_KEY) throw new Error('Email provider not configured');
+    const orderId = claim.delivery.order_id;
+    const eventType = claim.delivery.event_type;
+    const { data: order, error: orderError } = await supabase.from('orders')
+      .select('id,total_price,shipping_cost,donation_amount,status,delivery_status,payment_method,shipping_address,guest_email,user_id').eq('id', orderId).single();
+    if (orderError || !order) throw new Error('Order query failed');
+    if ((eventType === 'order_paid' && !['Aguardando Coleta','Embalado','Em Rota','Entregue'].includes(order.delivery_status)) ||
+        (eventType === 'order_packed' && !['Embalado','Em Rota','Entregue'].includes(order.delivery_status)) ||
+        (eventType === 'order_cancelled' && order.status !== 'Cancelado')) throw new Error('Event inconsistent with order');
+    const { data: items, error: itemsError } = await supabase.from('order_items')
+      .select('name_at_purchase,quantity,price_at_purchase').eq('order_id', orderId);
+    if (itemsError) throw new Error('Items query failed');
+    let toEmail = order.shipping_address?.email || order.guest_email || null;
+    if (order.user_id) {
+      const { data, error } = await supabase.auth.admin.getUserById(order.user_id);
+      if (error) throw new Error('Recipient query failed');
+      toEmail = data.user?.email || toEmail;
     }
-
-    let body: any = {}
-    try { body = await req.json() } catch { body = {} }
-
-    const { event_type, order_id } = body
-
-    // keep_alive ping — retornar imediatamente sem processar
-    if (event_type === 'keep_alive_ping' || !order_id || order_id === 0) {
-      console.log(`[send-order-email][${requestId}] keep_alive ping, skipping`)
-      return new Response(JSON.stringify({ success: false, reason: 'keep_alive' }), {
-        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    if (!event_type || !order_id) {
-      console.error(`[send-order-email][${requestId}] missing event_type or order_id`)
-      return new Response(JSON.stringify({ error: 'event_type e order_id são obrigatórios' }), {
-        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    console.log(`[send-order-email][${requestId}] event=${event_type} order=${order_id}`)
-
-    // ── IDEMPOTÊNCIA: verificar se já enviamos este email antes ──────────
-    const logEventType = `email_${event_type}`
-    const { data: existingLog } = await supabase
-      .from('integration_logs')
-      .select('id, created_at')
-      .eq('event_type', logEventType)
-      .eq('status', 'success')
-      .like('details', `Pedido #${order_id} |%`)
-      .maybeSingle()
-
-    if (existingLog) {
-      console.log(`[send-order-email][${requestId}] IDEMPOTENCY: email ${logEventType} for order ${order_id} already sent at ${existingLog.created_at}, skipping`)
-      return new Response(JSON.stringify({ success: false, reason: 'already_sent', sent_at: existingLog.created_at }), {
-        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-    // ────────────────────────────────────────────────────────────────────
-
-    // Buscar pedido
-    const { data: order, error: orderErr } = await supabase
-      .from('orders')
-      .select('id, total_price, shipping_cost, donation_amount, status, payment_method, shipping_address, guest_email, user_id')
-      .eq('id', Number(order_id))
-      .single()
-
-    if (orderErr || !order) {
-      console.error(`[send-order-email][${requestId}] order not found`, orderErr)
-      return new Response(JSON.stringify({ error: 'Pedido não encontrado' }), {
-        status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    // Buscar itens
-    const { data: items } = await supabase
-      .from('order_items')
-      .select('name_at_purchase, quantity, price_at_purchase')
-      .eq('order_id', Number(order_id))
-
-    // Resolver email do cliente
-    let toEmail: string | null = order.shipping_address?.email || order.guest_email || null
-
-    if (!toEmail && order.user_id) {
-      try {
-        const { data: authUser } = await supabase.auth.admin.getUserById(order.user_id)
-        toEmail = authUser?.user?.email || null
-      } catch (e) {
-        console.warn(`[send-order-email][${requestId}] could not resolve email for user`, order.user_id)
-      }
-    }
-
-    if (!toEmail) {
-      console.warn(`[send-order-email][${requestId}] no email found for order ${order_id}, skipping`)
-      return new Response(JSON.stringify({ success: false, reason: 'no_email' }), {
-        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    const { subject, html } = buildEmailHtml(event_type, order, items || [])
-
-    const resendResp = await fetch('https://api.resend.com/emails', {
+    if (!toEmail) throw new Error('Recipient missing');
+    const { subject, html } = buildEmailHtml(eventType, order, items || []);
+    const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + RESEND_API_KEY, 'Content-Type': 'application/json', 'Idempotency-Key': 'store-email-' + deliveryId },
       body: JSON.stringify({ from: FROM_EMAIL, to: [toEmail], subject, html }),
-    })
-
-    const resendData = await resendResp.json()
-
-    if (!resendResp.ok) {
-      console.error(`[send-order-email][${requestId}] Resend error`, resendData)
-      // Log no banco — sem .catch() pois não é suportado no Deno/Supabase JS v2
-      try {
-        await supabase.from('integration_logs').insert({
-          event_type: logEventType,
-          status: 'error',
-          details: `Pedido #${order_id} | Para: ${toEmail} | Erro: ${resendData?.message || 'unknown'}`,
-          response_code: resendResp.status,
-        })
-      } catch (logErr) {
-        console.warn(`[send-order-email][${requestId}] failed to write error log`, logErr)
-      }
-      return new Response(JSON.stringify({ error: resendData?.message || 'Resend error' }), {
-        status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    console.log(`[send-order-email][${requestId}] sent ${event_type} to ${toEmail} | Resend ID: ${resendData?.id}`)
-
-    // Log no banco — sem .catch() pois não é suportado no Deno/Supabase JS v2
-    try {
-      await supabase.from('integration_logs').insert({
-        event_type: logEventType,
-        status: 'success',
-        details: `Pedido #${order_id} | Para: ${toEmail} | Assunto: ${subject} | Resend ID: ${resendData?.id}`,
-        response_code: 200,
-      })
-    } catch (logErr) {
-      console.warn(`[send-order-email][${requestId}] failed to write success log`, logErr)
-    }
-
-    return new Response(JSON.stringify({ success: true, resend_id: resendData?.id }), {
-      status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-    })
-
-  } catch (err: any) {
-    console.error(`[send-order-email][${requestId}] unhandled error`, err)
-    return new Response(JSON.stringify({ error: err?.message || 'internal_error' }), {
-      status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-    })
+      signal: AbortSignal.timeout(15000),
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw new Error('Email delivery failed');
+    const sentAt = new Date().toISOString();
+    const { error: deliveryError } = await supabase.from('store_email_deliveries').update({ state: 'sent', sent_at: sentAt }).eq('id', deliveryId);
+    if (deliveryError) throw new Error('Delivery persistence failed');
+    const sentColumn = { order_paid: 'email_order_paid_sent_at', order_packed: 'email_order_packed_sent_at', order_cancelled: 'email_order_cancelled_sent_at' }[eventType as 'order_paid' | 'order_packed' | 'order_cancelled'];
+    const { error: flagError } = await supabase.from('orders').update({ [sentColumn]: sentAt }).eq('id', orderId);
+    if (flagError) console.warn('[send-order-email] Sent timestamp requires reconciliation');
+    const { error: logError } = await supabase.from('integration_logs').insert({ event_type: 'email_' + eventType, status: 'success', details: 'Order email delivered', payload: { order_id: orderId, delivery_id: deliveryId }, response_code: response.status });
+    if (logError) console.warn('[send-order-email] Delivery log unavailable');
+    console.log('[send-order-email] Authorized delivery completed');
+    return storeJson({ success: true });
+  } catch {
+    if (deliveryId) await supabase.from('store_email_deliveries').update({ state: 'failed' }).eq('id', deliveryId).is('sent_at', null);
+    console.error('[send-order-email] Delivery unavailable; reconciliation/retry required');
+    return storeJson({ error: 'Envio temporariamente indisponível.' }, 503);
   }
-})
+});

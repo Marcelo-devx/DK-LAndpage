@@ -1,71 +1,23 @@
-// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
-
-declare const Deno: any;
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { status: 200, headers: corsHeaders })
-  }
-
-  console.log('[notify-password-change] request received')
-
-  let body: any
+import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
+import { storeAdmin, storeActor, storeCors, storeJson } from '../_shared/store-auth.ts';
+serve(async(req:Request)=>{
+  if(req.method==='OPTIONS') return new Response(null,{status:200,headers:storeCors});
+  if(req.method!=='POST') return storeJson({error:'Method not allowed'},405);
   try {
-    body = await req.json()
-  } catch (err) {
-    console.error('[notify-password-change] invalid json body', { error: String(err) })
-    return new Response('Bad Request', { status: 400, headers: corsHeaders })
+    const actor=await storeActor(req);
+    if(!actor?.userId || !actor.email) return storeJson({error:'Acesso negado.'},401);
+    // Destinatário e nome vêm da identidade validada, nunca do corpo da requisição.
+    const admin=storeAdmin();
+    const {data:profile,error}=await admin.from('profiles').select('first_name').eq('id',actor.userId).single();
+    if(error) throw new Error('Profile query failed');
+    const name=String(profile?.first_name||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+    const {error:sendError}=await admin.functions.invoke('send-email-via-resend',{body:{to:actor.email,subject:'Sua senha foi alterada com sucesso - CLUB DK',type:'password_changed',name}});
+    if(sendError) throw new Error('Delivery failed');
+    console.log('[notify-password-change] Own-account notification delivered');
+    return storeJson({ok:true});
+  } catch {
+    console.error('[notify-password-change] Notification unavailable');
+    return storeJson({error:'Notificação temporariamente indisponível.'},503);
   }
-
-  const email = body?.email
-  const name = body?.name || ''
-
-  if (!email) {
-    console.error('[notify-password-change] missing email')
-    return new Response('Missing email', { status: 400, headers: corsHeaders })
-  }
-
-  const supabaseUrl = Deno.env.get('SUPABASE_URL') || ''
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error('[notify-password-change] missing supabase env vars')
-    return new Response('Server not configured', { status: 500, headers: corsHeaders })
-  }
-
-  try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/send-email-via-resend`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${serviceRoleKey}`,
-        'apikey': serviceRoleKey,
-      },
-      body: JSON.stringify({
-        to: email,
-        subject: 'Sua senha foi alterada com sucesso - CLUB DK',
-        type: 'password_changed',
-        name,
-      }),
-    })
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '')
-      console.error('[notify-password-change] send-email-via-resend error', { status: res.status, body: errText })
-      return new Response('Failed to send email', { status: 502, headers: corsHeaders })
-    }
-
-    console.log('[notify-password-change] email de notificação enviado com sucesso', { to: email })
-    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-  } catch (err) {
-    console.error('[notify-password-change] unexpected error', { error: String(err) })
-    return new Response('Internal error', { status: 500, headers: corsHeaders })
-  }
-})
+});

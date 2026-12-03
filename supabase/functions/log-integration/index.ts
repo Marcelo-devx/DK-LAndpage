@@ -1,88 +1,24 @@
-// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
-// @ts-ignore
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
-import { getCorsHeaders, createPreflightResponse } from '../_shared/cors.ts'
-
-declare const Deno: any;
-
-// @ts-ignore
-const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || 'https://jrlozhhvwqfmjtkmvukf.supabase.co'
-// @ts-ignore
-const SUPABASE_SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
-
-// Use service role to bypass RLS and insert logs
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE)
-
-// redeploy: v2
-serve(async (req) => {
-  const requestId = crypto.randomUUID()
-  const origin = req.headers.get('origin')
-  console.log(`[log-integration][${requestId}] ${req.method} ${req.url}`, { origin })
-
-  if (req.method === 'OPTIONS') {
-    return createPreflightResponse(origin)
-  }
-
-  if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
-    })
-  }
-
-  let body: any = null
+import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
+import { storeAdmin, storeActor, storeCors, storeJson } from '../_shared/store-auth.ts';
+serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response(null,{status:200,headers:storeCors});
+  if (req.method !== 'POST') return storeJson({error:'Method not allowed'},405);
   try {
-    body = await req.json()
+    const actor=await storeActor(req,true);
+    if (!actor || actor.kind==='customer') return storeJson({error:'Acesso negado.'},403);
+    const body=await req.json();
+    if (typeof body.event_type!=='string' || !body.event_type || body.event_type.length>100 || typeof body.status!=='string' || !body.status || body.status.length>50) return storeJson({error:'Evento inválido.'},400);
+    // Este endpoint não pode fabricar marcadores internos usados para deduplicação.
+    if (/^(mercadopago_|email_)/.test(body.event_type)) return storeJson({error:'Evento reservado ao processamento interno.'},403);
+    const payload=body.payload ?? null;
+    if (JSON.stringify(payload).length>16384 || (body.details != null && (typeof body.details!=='string' || body.details.length>2000))) return storeJson({error:'Payload inválido.'},400);
+    const {error}=await storeAdmin().from('integration_logs').insert({event_type:body.event_type,status:body.status,details:body.details??null,payload,response_code:body.response_code??null});
+    if(error) throw new Error('Log write failed');
+    console.log('[log-integration] Authorized event recorded');
+    return storeJson({success:true});
   } catch {
-    console.error(`[log-integration][${requestId}] Invalid JSON body`)
-    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
-      status: 400,
-      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
-    })
+    console.error('[log-integration] Event could not be recorded');
+    return storeJson({error:'Registro temporariamente indisponível.'},503);
   }
-
-  console.log(`[log-integration][${requestId}] received body`, JSON.stringify(body).substring(0, 500))
-
-  const { event_type, status, details, payload, response_code } = body
-
-  // Validate required fields
-  if (!event_type || !status) {
-    console.error(`[log-integration][${requestId}] missing required fields: event_type=${event_type}, status=${status}`)
-    return new Response(JSON.stringify({ error: 'event_type and status are required' }), {
-      status: 400,
-      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
-    })
-  }
-
-  try {
-    const { error: insertError } = await supabase
-      .from('integration_logs')
-      .insert({
-        event_type,
-        status,
-        details: details || null,
-        payload: payload || null,
-        response_code: response_code || null,
-      })
-
-    if (insertError) {
-      console.error(`[log-integration][${requestId}] failed to insert log`, insertError)
-      throw new Error(insertError.message)
-    }
-
-    console.log(`[log-integration][${requestId}] successfully logged event: ${event_type}`)
-
-    return new Response(JSON.stringify({ success: true, event_type, status }), {
-      status: 200,
-      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
-    })
-  } catch (err: any) {
-    console.error(`[log-integration][${requestId}] error inserting log`, err)
-    return new Response(JSON.stringify({ error: err?.message || 'Failed to log integration event' }), {
-      status: 500,
-      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
-    })
-  }
-})
+});

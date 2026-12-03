@@ -65,22 +65,14 @@ const EmailConfirm: React.FC = () => {
         // redirect the full confirmation URL back to Supabase so it handles tokens.
         const raw = searchParams.get("confirmation_url");
         if (raw) {
-          const original = decodeURIComponent(raw);
-
-          // Validate
-          const shouldProceed = /^https?:\/\//i.test(original);
-          if (!shouldProceed) {
+          const confirmationUrl = new URL(raw);
+          if (confirmationUrl.origin !== 'https://jrlozhhvwqfmjtkmvukf.supabase.co' ||
+              confirmationUrl.pathname !== '/auth/v1/verify' || confirmationUrl.username || confirmationUrl.password) {
             setStatus("error");
             return;
           }
-
-          const desiredRedirect = `${window.location.origin}/login`;
-          const supabaseUrl = new URL(original);
-          supabaseUrl.searchParams.set("redirect_to", desiredRedirect);
-
-          setTimeout(() => {
-            window.location.href = supabaseUrl.toString();
-          }, 500);
+          confirmationUrl.searchParams.set('redirect_to', new URL('/auth/confirm', window.location.origin).href);
+          window.location.assign(confirmationUrl.href);
           return;
         }
 

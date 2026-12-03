@@ -1,91 +1,30 @@
-// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-}
-
-serve(async (req) => {
-  // Handle CORS preflight — MUST return 200 without reading body
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { status: 200, headers: corsHeaders })
-  }
-
-  // Health check / keep-alive GET
-  if (req.method === 'GET') {
-    return new Response(JSON.stringify({ status: 'ok', function: 'dispatch-webhook', ts: Date.now() }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  }
-
-  if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  }
-
-  let body: any = null
+import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
+import { storeAdmin, storeActor, storeCors, storeJson } from '../_shared/store-auth.ts';
+serve(async(req:Request)=>{
+  if(req.method==='OPTIONS') return new Response(null,{status:200,headers:storeCors});
+  if(req.method==='GET') return storeJson({status:'ok',function:'dispatch-webhook'});
+  if(req.method!=='POST') return storeJson({error:'Method not allowed'},405);
   try {
-    const text = await req.text()
-    if (!text || text.trim() === '') {
-      return new Response(JSON.stringify({ error: 'Body vazio' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
-    }
-    body = JSON.parse(text)
-  } catch (e) {
-    console.error('[dispatch-webhook] ERROR: JSON inválido', e)
-    return new Response(JSON.stringify({ error: 'JSON inválido' }), {
-      status: 400,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
+    const actor=await storeActor(req,true);
+    if(!actor || actor.kind==='customer') return storeJson({error:'Acesso negado.'},403);
+    const body=await req.json();
+    if(typeof body.url!=='string' || body.url.length>2048 || JSON.stringify(body.payload??{}).length>65536) return storeJson({error:'Requisição inválida.'},400);
+    const target=new URL(body.url);
+    if(target.protocol!=='https:' || target.username || target.password || target.hash || (target.port && target.port!=='443')) return storeJson({error:'Destino não permitido.'},400);
+    const {data:configs,error}=await storeAdmin().from('webhook_configs').select('target_url,api_key_header_name,api_key_value,additional_headers').eq('is_active',true).eq('target_url',body.url);
+    if(error) throw new Error('Configuration query failed');
+    const config=configs?.[0];
+    if(!config) return storeJson({error:'Destino não cadastrado.'},403);
+    const headers:Record<string,string>={'Content-Type':'application/json'};
+    if(config.additional_headers) Object.assign(headers,typeof config.additional_headers==='string'?JSON.parse(config.additional_headers):config.additional_headers);
+    if(config.api_key_header_name && config.api_key_value) headers[config.api_key_header_name]=config.api_key_value;
+    const response=await fetch(target.href,{method:'POST',headers,body:JSON.stringify(body.payload??{}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    await response.body?.cancel();
+    console.log('[dispatch-webhook] Authorized configured dispatch completed',{status:response.status});
+    return storeJson({success:response.ok,status:response.status});
+  } catch {
+    console.error('[dispatch-webhook] Configured dispatch failed');
+    return storeJson({error:'Não foi possível despachar o evento.'},502);
   }
-
-  const { url, payload, headers: extraHeaders } = body
-
-  if (!url) {
-    return new Response(JSON.stringify({ error: 'url é obrigatório' }), {
-      status: 400,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  }
-
-  console.log('[dispatch-webhook] Dispatching to:', url)
-
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(extraHeaders || {}),
-      },
-      body: JSON.stringify(payload || {}),
-      signal: AbortSignal.timeout(15000),
-    })
-
-    const responseText = await resp.text().catch(() => '')
-    console.log('[dispatch-webhook] Response:', resp.status, responseText.substring(0, 200))
-
-    return new Response(JSON.stringify({
-      success: resp.ok,
-      status: resp.status,
-      body: responseText.substring(0, 500),
-    }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  } catch (err: any) {
-    console.error('[dispatch-webhook] Fetch error:', err?.message || err)
-    return new Response(JSON.stringify({ error: err?.message || 'Erro ao despachar webhook' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  }
-})
+});

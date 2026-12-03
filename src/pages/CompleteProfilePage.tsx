@@ -60,7 +60,6 @@ const CompleteProfilePage = () => {
   const [deliveryType, setDeliveryType] = useState<'local' | 'correios' | null>(null);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
   const [cpfError, setCpfError] = useState<string | null>(null);
-  const [isCheckingCpf, setIsCheckingCpf] = useState(false);
   const [cpfValidated, setCpfValidated] = useState(false);
   const [birthDateLocked, setBirthDateLocked] = useState(false);
 
@@ -165,56 +164,11 @@ const CompleteProfilePage = () => {
   // watch required fields to determine whether to enable submit and to show '*' markers
   const watched = watch();
 
-  const checkCpfDuplicate = async () => {
-    const raw = getValues('cpf_cnpj') || '';
-    const clean = raw.replace(/\D/g, '');
-    if (clean.length < 11) return;
-
-    if (isCheckingCpf) return;
-
-    setIsCheckingCpf(true);
-    setCpfError(null);
-    setCpfValidated(false);
-
-    const watchdog = setTimeout(() => {
-      logger.warn('[CompleteProfilePage] checkCpfDuplicate watchdog cleared');
-      setIsCheckingCpf(false);
-      setCpfError('Não foi possível verificar o CPF. Tente novamente.');
-    }, 20000);
-
-    try {
-      // Garante que temos o ID do usuário atual
-      let currentUserId = user?.id || '';
-      if (!currentUserId) {
-        const { data: { session } } = await supabase.auth.getSession();
-        currentUserId = session?.user?.id || '';
-      }
-
-      // Usa função RPC com SECURITY DEFINER — bypassa RLS para verificar duplicata
-      const { data: cpfExists, error } = await supabase.rpc('check_cpf_exists', {
-        cpf_input: clean,
-        exclude_user_id: currentUserId || null,
-      });
-
-      if (error) {
-        console.error('[CompleteProfilePage] check_cpf_exists error:', error);
-        setCpfError('Não foi possível verificar o CPF. Tente novamente.');
-        return;
-      }
-
-      if (cpfExists === true) {
-        setCpfError('Este CPF/CNPJ não pode ser utilizado no nosso sistema.');
-        setCpfValidated(false);
-      } else {
-        setCpfValidated(true);
-      }
-    } catch (e) {
-      console.error('[CompleteProfilePage] checkCpfDuplicate error', e);
-      setCpfError('Não foi possível verificar o CPF. Tente novamente.');
-    } finally {
-      clearTimeout(watchdog);
-      setIsCheckingCpf(false);
-    }
+  const checkCpfFormat = () => {
+    const clean = (getValues('cpf_cnpj') || '').replace(/\D/g, '');
+    const valid = clean.length === 11 || clean.length === 14;
+    setCpfError(valid ? null : 'Informe um CPF com 11 dígitos ou CNPJ com 14 dígitos.');
+    setCpfValidated(valid);
   };
 
   const requiredFieldsFilled = useMemo(() => {
@@ -239,12 +193,12 @@ const CompleteProfilePage = () => {
       isOldEnough = dob <= minAge;
     }
 
-    return Boolean(f && dob && isOldEnough && phone && phone.length >= 10 && cpf && cpf.length >= 11 && gender && cep && number && complement && complement.trim() && neighborhood && city && state);
+    return Boolean(f && dob && isOldEnough && phone && phone.length >= 10 && (cpf.length === 11 || cpf.length === 14) && gender && cep && number && complement && complement.trim() && neighborhood && city && state);
   }, [watched]);
 
   const accepted = Boolean(watched.accepted_terms);
 
-  const isReadyToSubmit = requiredFieldsFilled && accepted && !cpfError && !isCheckingCpf;
+  const isReadyToSubmit = requiredFieldsFilled && accepted && !cpfError;
 
   const LOCAL_DELIVERY_CITIES = [
     'curitiba', 'pinhais', 'são josé dos pinhais', 'colombo',
@@ -323,37 +277,27 @@ const CompleteProfilePage = () => {
   };
 
   const onSubmit = async (data: ProfileFormData) => {
+    if (isSaving) return;
     setIsSaving(true);
     const toastId = showLoading("Salvando informações...");
 
     try {
-      let emailToSet = user?.email || null;
-      let currentUserId = user?.id || '';
-      if (!emailToSet || !currentUserId) {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          emailToSet = emailToSet || session.user.email as string;
-          currentUserId = currentUserId || session.user.id;
-        }
-      }
-
-      const cleanCpf = data.cpf_cnpj.replace(/\D/g, '');
-
-      // ── Verificação final de CPF duplicado antes de salvar (usa RPC para bypassar RLS) ──
-      const { data: cpfExists } = await supabase.rpc('check_cpf_exists', {
-        cpf_input: cleanCpf,
-        exclude_user_id: currentUserId || null,
-      });
-
-      if (cpfExists === true) {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !session) {
         dismissToast(toastId);
-        showError('Este CPF/CNPJ não pode ser utilizado no nosso sistema.');
-        setCpfError('Este CPF/CNPJ não pode ser utilizado no nosso sistema.');
-        setCpfValidated(false);
+        showError('Sua sessão expirou. Entre novamente para salvar seu cadastro.');
+        return;
+      }
+      const emailToSet = session.user.email;
+      const currentUserId = session.user.id;
+      const cleanCpf = data.cpf_cnpj.replace(/\D/g, '');
+      if (![11, 14].includes(cleanCpf.length)) {
+        dismissToast(toastId);
+        checkCpfFormat();
         return;
       }
 
-      // Remove accepted_terms from payload — it's not a DB column
+      // A exclusividade do documento é validada no banco, dentro do salvamento.
       const { accepted_terms, ...rest } = data;
 
       const profilePayload: any = {
@@ -379,10 +323,10 @@ const CompleteProfilePage = () => {
       showSuccess("Cadastro completo!");
       window.dispatchEvent(new CustomEvent('profileUpdated'));
       navigate('/');
-    } catch (err: any) {
+    } catch {
       dismissToast(toastId);
-      showError(err.message || "Erro ao salvar. Tente novamente.");
-      console.error(err);
+      showError('Não foi possível salvar seu cadastro. Confira os dados ou entre em contato com a loja.');
+      logger.warn('[CompleteProfilePage] Cadastro não salvo; resposta sem dados pessoais');
     } finally {
       setIsSaving(false);
     }
@@ -482,20 +426,14 @@ const CompleteProfilePage = () => {
                               setCpfValidated(false);
                             }}
                             onBlur={() => {
-                              // trigger validation and duplicate check
                               field.onBlur();
-                              checkCpfDuplicate();
+                              checkCpfFormat();
                             }}
                             placeholder="000.000.000-00"
-                            className={`bg-stone-50 border-stone-200 h-12 rounded-xl focus:bg-white transition-colors pr-10 ${cpfError ? 'border-red-400 focus:ring-red-300' : cpfValidated ? 'border-emerald-400' : ''}`}
+                            className={`bg-stone-50 border-stone-200 h-12 rounded-xl focus:bg-white transition-colors ${cpfError ? 'border-red-400 focus:ring-red-300' : ''}`}
                           />
                         )}
                       />
-                      {isCheckingCpf && (
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                          <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
-                        </div>
-                      )}
                     </div>
                     {cpfError && (
                       <p className="text-xs text-red-500 font-bold flex items-center gap-1">
@@ -503,9 +441,7 @@ const CompleteProfilePage = () => {
                       </p>
                     )}
                     {cpfValidated && !cpfError && (
-                      <p className="text-xs text-emerald-600 font-bold flex items-center gap-1">
-                        ✅ CPF/CNPJ validado com sucesso!
-                      </p>
+                      <p className="text-xs text-stone-500">Formato válido. Os dados cadastrais serão verificados ao salvar.</p>
                     )}
                     {!cpfError && !cpfValidated && errors.cpf_cnpj && <p className="text-xs text-red-500 font-bold">{errors.cpf_cnpj.message}</p>}
                   </div>

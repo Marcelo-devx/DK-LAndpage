@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { showError, showLoading, dismissToast, showSuccess } from '@/utils/toast';
+import { toast } from 'sonner';
 import { Loader2, Search, CreditCard, MessageSquare, MapPin, Gift, X, AlertTriangle, CheckCircle2, Sparkles, ChevronRight, ChevronLeft, Lock, Truck, Star, Package, Headphones, Calendar, Repeat2, ShoppingBag, Zap, Crown, type LucideIcon } from 'lucide-react';
 import { getLocalCart, ItemType, clearLocalCart } from '@/utils/localCart';
 import { maskCep, maskPhone, maskCpfCnpj } from '@/utils/masks';
@@ -1196,7 +1197,16 @@ const CheckoutPage = () => {
       const result = mpData as any;
 
       if (mpError) {
-        throw new Error(mpError.message || 'Erro ao processar pagamento.');
+        throw new Error('Não foi possível confirmar o pagamento. Verifique o pedido antes de tentar novamente.');
+      }
+      if (['pending', 'in_process'].includes(result?.status)) {
+        clearLocalCart();
+        sessionStorage.removeItem('mp_pending_order_id');
+        sessionStorage.removeItem('selected_delivery_address');
+        setShowMpForm(false);
+        toast.info('Pagamento em análise. Aguarde a confirmação e não faça um novo pagamento.');
+        safeNavigate(`/confirmacao-pedido/${currentOrderId}`);
+        return;
       }
       if (!result?.success) throw new Error(result?.error || 'Pagamento não aprovado.');
 

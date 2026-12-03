@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { logger } from '@/lib/logger';
 import ProductImage from '@/components/ProductImage';
 import { invokeWithRetry } from '@/lib/invokeWithRetry';
+import GuestOrderAccessSupport from '@/components/GuestOrderAccessSupport';
 
 interface Order {
   id: number;
@@ -83,13 +84,19 @@ const ConfirmacaoPedido = () => {
       setErrorMessage(null);
     }
 
-    const cleanId = id.replace(/\D/g, '');
-    if (!cleanId) {
+    const cleanId = id;
+    if (!/^[1-9]\d*$/.test(cleanId) || !Number.isSafeInteger(Number(cleanId))) {
       if (!isBackground) {
         setErrorMessage('ID do pedido inválido.');
         setLoading(false);
       }
       return;
+    }
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const proof = fragment.get('access_token');
+    if (proof && /^[a-f0-9]{64}$/.test(proof)) {
+      sessionStorage.setItem(`order_access_${cleanId}`, proof);
+      window.history.replaceState({}, '', window.location.pathname);
     }
 
     // Timeout de 10s para evitar loading infinito ao voltar de outra aba
@@ -101,10 +108,10 @@ const ConfirmacaoPedido = () => {
     }, 10000);
 
     try {
-      // Strategy 1: Try edge function first (uses service role, bypasses RLS)
+      // O servidor verifica a sessão ou a prova de acesso vinculada ao pedido.
       try {
         const invokeResult = await invokeWithRetry('get-order-public', {
-          body: { order_id: Number(cleanId) },
+          body: { order_id: Number(cleanId), access_token: sessionStorage.getItem(`order_access_${cleanId}`) },
           maxAttempts: 3,
           baseDelayMs: 1500,
         });
@@ -166,58 +173,8 @@ const ConfirmacaoPedido = () => {
     hasInitializedRef.current = true;
 
     const init = async () => {
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const mpApproved =
-          params.get('collection_status') === 'approved' ||
-          params.get('status') === 'approved' ||
-          params.get('payment_status') === 'approved' ||
-          params.get('collection_status') === 'paid';
-
-        if (mpApproved && id) {
-          const cleanId = String(id).replace(/\D/g, '');
-          const orderId = Number(cleanId);
-
-          if (orderId && Number.isFinite(orderId)) {
-            // 1. Limpar os query params do MP da URL IMEDIATAMENTE (antes de qualquer await)
-            //    Isso evita que qualquer re-mount futuro detecte mpApproved=true novamente
-            try {
-              window.history.replaceState({}, '', `/confirmacao-pedido/${cleanId}`);
-            } catch (e) { /* ignore */ }
-
-            // 2. Mostrar loading enquanto finaliza
-            setLoading(true);
-
-            // 3. Verificar sessionStorage para evitar duplo processamento
-            const sessionKey = `mp_processed_${cleanId}`;
-            const alreadyProcessed = sessionStorage.getItem(sessionKey);
-
-            if (!alreadyProcessed) {
-              sessionStorage.setItem(sessionKey, '1');
-              try {
-                const { error: finalizeError } = await supabase.rpc('finalize_order_payment', { p_order_id: orderId });
-                if (finalizeError) {
-                  logger.warn('[ConfirmacaoPedido] finalize_order_payment error:', finalizeError);
-                } else {
-                  logger.info('[ConfirmacaoPedido] finalize_order_payment OK for order', orderId);
-                }
-              } catch (e) {
-                logger.error('[ConfirmacaoPedido] finalize_order_payment exception:', e);
-              }
-            } else {
-              logger.info('[ConfirmacaoPedido] already processed order', orderId, '— skipping finalize');
-            }
-
-            // 4. Buscar detalhes atualizados (sempre)
-            await fetchOrderDetails();
-            return;
-          }
-        }
-      } catch (e) {
-        console.error('[ConfirmacaoPedido] init error:', e);
-      }
-
-      // Sem params do MP: busca normal
+      // Parâmetros do provedor nunca confirmam pagamento; somente o servidor concilia.
+      if (window.location.search) window.history.replaceState({}, '', window.location.pathname + window.location.hash);
       await fetchOrderDetails();
     };
 
@@ -278,18 +235,8 @@ const ConfirmacaoPedido = () => {
   const handleForceCheckPayment = async () => {
     if (!id) return;
     setIsCheckingPayment(true);
-    setErrorMessage(null);
     try {
-      const { error: rpcError } = await supabase.rpc('finalize_order_payment', { p_order_id: Number(id) });
-      if (rpcError) {
-        logger.warn('RPC finalize_order_payment returned error:', rpcError);
-        setErrorMessage('Não foi possível forçar a verificação automática do pagamento. Tente novamente em alguns instantes.');
-      } else {
-        await fetchOrderDetails();
-      }
-    } catch (e: any) {
-      console.error('Error forcing payment check:', e);
-      setErrorMessage('Erro ao verificar pagamento.');
+      await fetchOrderDetails();
     } finally {
       setIsCheckingPayment(false);
     }
@@ -304,10 +251,13 @@ const ConfirmacaoPedido = () => {
       <div className="container mx-auto px-4 md:px-6 py-4 md:py-10 text-center">
         <h1 className="font-serif text-2xl text-charcoal-gray mb-4">Não foi possível carregar o pedido</h1>
         <p className="text-sm text-stone-500 mb-6">{errorMessage}</p>
-        <div className="flex items-center justify-center gap-3">
+        <p className="mx-auto mb-6 max-w-lg text-sm text-stone-600">Se você comprou sem conta e está usando um link antigo ou expirado, solicite um novo link seguro à equipe da loja. O número do pedido, sozinho, não libera acesso.</p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
           <Button onClick={() => fetchOrderDetails()} className="bg-sky-500 hover:bg-sky-400 text-white">Tentar novamente</Button>
+          <Button asChild variant="outline"><Link to="/login">Entrar na minha conta</Link></Button>
           <Button onClick={handleForceCheckPayment} variant="outline" disabled={isCheckingPayment}>{isCheckingPayment ? 'Verificando...' : 'Verificar pagamento agora'}</Button>
         </div>
+        {id && <GuestOrderAccessSupport key={id} orderId={id} />}
       </div>
     );
   }
@@ -321,7 +271,7 @@ const ConfirmacaoPedido = () => {
     );
   }
 
-  const isPending = order.status === 'Aguardando Pagamento' || order.status === 'Em Preparação';
+  const isPending = ['Pendente', 'Aguardando Pagamento', 'Em Preparação'].includes(order.status);
   const isCancelled = order.status === 'Cancelado';
   const isPix = (order.payment_method || '').toString().toLowerCase().includes('pix');
   const addr = order.shipping_address || {};
@@ -360,17 +310,23 @@ const ConfirmacaoPedido = () => {
                  <div>
                    <h3 className="text-emerald-800 font-black uppercase tracking-wide text-lg mb-2">Aguarde nosso contato</h3>
                    <p className="text-emerald-700 font-medium text-sm max-w-md mx-auto leading-relaxed">
-                     Não é necessário fazer mais nada! Nosso <strong>assistente virtual</strong> enviará uma mensagem para o seu WhatsApp <strong>({addr?.phone || '—'})</strong> em instantes com a chave PIX para pagamento.
+                     Não é necessário fazer mais nada! Nosso <strong>assistente virtual</strong> enviará uma mensagem para o seu <strong>WhatsApp cadastrado</strong> em instantes com a chave PIX para pagamento.
                    </p>
                  </div>
               </div>
             )}
 
             {isPending && !isPix && (
-              <OrderTimer 
-                createdAt={order.created_at} 
-                onExpire={() => fetchOrderDetails()} 
-              />
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-sky-100 bg-sky-50 p-6 text-center">
+                  <p className="font-bold text-sky-900">Aguardando confirmação do pagamento</p>
+                  <p className="mt-2 text-sm text-sky-800">A confirmação é feita pelo servidor. Se você já enviou o pagamento, não pague novamente.</p>
+                  <Button type="button" variant="outline" className="mt-4" onClick={handleForceCheckPayment} disabled={isCheckingPayment}>
+                    {isCheckingPayment ? 'Consultando...' : 'Atualizar status'}
+                  </Button>
+                </div>
+                <OrderTimer createdAt={order.created_at} onExpire={() => fetchOrderDetails()} />
+              </div>
             )}
 
             <div className="grid md:grid-cols-2 gap-8">
@@ -460,6 +416,7 @@ const ConfirmacaoPedido = () => {
                     <Link to="/compras">Meus Pedidos</Link>
                 </Button>
             </div>
+            {id && <GuestOrderAccessSupport key={id} orderId={id} />}
           </CardContent>
         </Card>
       </div>

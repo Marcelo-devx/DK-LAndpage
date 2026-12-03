@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils';
 import { logger } from '@/lib/logger';
 import ProductImage from '@/components/ProductImage';
 import { invokeWithRetry } from '@/lib/invokeWithRetry';
-import GuestOrderAccessSupport from '@/components/GuestOrderAccessSupport';
 
 interface Order {
   id: number;
@@ -257,7 +256,6 @@ const ConfirmacaoPedido = () => {
           <Button asChild variant="outline"><Link to="/login">Entrar na minha conta</Link></Button>
           <Button onClick={handleForceCheckPayment} variant="outline" disabled={isCheckingPayment}>{isCheckingPayment ? 'Verificando...' : 'Verificar pagamento agora'}</Button>
         </div>
-        {id && <GuestOrderAccessSupport key={id} orderId={id} />}
       </div>
     );
   }
@@ -416,7 +414,6 @@ const ConfirmacaoPedido = () => {
                     <Link to="/compras">Meus Pedidos</Link>
                 </Button>
             </div>
-            {id && <GuestOrderAccessSupport key={id} orderId={id} />}
           </CardContent>
         </Card>
       </div>

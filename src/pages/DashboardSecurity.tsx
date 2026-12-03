@@ -133,8 +133,8 @@ const DashboardSecurity = () => {
         // Call edge function via supabase client
         const invokeRes = await supabase.functions.invoke('update-password-admin', { body: { newPassword } });
 
-        if (invokeRes.error) {
-          updateError = invokeRes.error;
+        if (invokeRes.error || invokeRes.data?.success !== true) {
+          updateError = invokeRes.data?.error || 'Erro ao atualizar senha.';
         }
       } catch (fetchErr: any) {
         clearTimeout(watchdog);
@@ -161,15 +161,7 @@ const DashboardSecurity = () => {
 
       showSuccess('Senha atualizada! Verificando seu cadastro...');
 
-      // Enviar e-mail de confirmação (não bloqueia o fluxo)
-      supabase.functions.invoke('notify-password-change', {
-        body: { email, name: '' },
-      }).then(() => {
-        logger.log('[DashboardSecurity] E-mail de confirmação enviado com sucesso');
-      }).catch(err => {
-        logger.warn('[DashboardSecurity] Erro ao enviar e-mail de confirmação:', err);
-      });
-
+      // A função de atualização já solicita a notificação após salvar a senha.
       // Verificar se o perfil está completo
       const { data: profile } = await supabase
         .from('profiles')

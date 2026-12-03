@@ -85,3 +85,29 @@ Somente se houver uma decisão futura de migrar para Supabase Send Email Hook se
 - POST vazio ao processador de cartão retornou 503/card_payment_maintenance, confirmando bloqueio de novas cobranças sem fornecer pedido, cartão, pagador ou chamar processamento real.
 - Nenhum teste de aprovação, cobrança, envio ou estoque foi executado; nenhum link de acesso foi emitido. Ausência de erros em logs filtrados não comprova implantação ou funcionamento ponta a ponta.
 - TypeScript e novo build de produção passaram após as alterações de CPF/recuperação de links. Avisos não bloqueantes: base Browserslist antiga e importação estática/dinâmica do mesmo cliente Supabase. O build Vite não comprova publicação/execução das Edge Functions Deno.
+
+## Correções da revisão residual — 03/12/2026
+
+### Banco conectado: aplicação e metadados confirmados
+
+- `check_cpf_available(text,uuid)` também exige equipe autorizada não bloqueada ou acesso interno confiável, antes de consultar documentos. Parâmetros, resultado e regras de documentos foram mantidos; a loja não chama esse RPC.
+- `get_order_details_with_profile`, `get_all_user_coupons_admin` e `get_all_loyalty_history_admin` recusam contas bloqueadas antes das consultas. Grants, papéis permitidos e respostas não foram substituídos. Corrigida referência ambígua preexistente a `id` no guard de cupons.
+- `search_profiles_paginated`, `search_profiles_count`, `get_cron_jobs_status` e `get_cron_recent_runs` exigem conta não bloqueada no ramo de equipe; acesso service_role preservado.
+- `signup_request_limits` e `claim_signup_request(text)`: cooldown atômico de 60 segundos antes da consulta de existência de email, para contas novas e existentes. Tabela contém somente hash de email e horário; RLS ativa, sem acesso de PUBLIC/anon/authenticated, CRUD service_role. RPC executável somente por service_role. Não foi ativada rotina de limpeza nem inserida solicitação de teste.
+- Testes negativos de quatro RPCs de leitura passaram sob authenticated sem identidade, com entradas nulas e sem retornar dados pessoais. Isso não equivale a teste com sessão administrativa bloqueada ou a validação positiva da equipe.
+
+### Código local alterado: execução publicada e fluxos reais não reconfirmados
+
+- `generate-token`: remove `already_exists`, retorna `success:true` também para conta existente sem enviar código ou alterar a conta; usa o cooldown privado antes da consulta. Falhas operacionais de envio continuam sendo informadas; não há garantia de indistinguibilidade temporal ou durante falha do provedor.
+- `Login`: resposta genérica e caminhos sempre disponíveis para entrar/recuperar senha, sem painel que confirme existência de email. Removido log de perfil completo/identificador nessa navegação.
+- `validate-token`: logs sem email/código; rota legada passa a usar o consumo atômico limitado a cinco tentativas já utilizado por `create-user`. Não retorna token nem cria sessão. Consumidores externos dessa rota não foram testados.
+- `send-email-via-resend` e `update-password-admin`: removidos logs de destinatário, OTP, tamanho de senha e corpos de erros; mantidos eventos operacionais.
+- `update-password-admin`: verifica bloqueio pela identidade autenticada e requisitos de senha antes da atualização privilegiada. Notificação usa JWT do usuário, não service_role com destinatário no corpo. Falha da notificação não desfaz uma senha já salva.
+- `DashboardSecurity`: exige `success:true` na resposta de atualização e remove envio duplicado de notificação pela interface.
+
+### Fronteiras e pendências
+
+- Nenhuma alteração/republicação/teste de `trigger-integration`, `dispatch-webhook`, outros chamadores n8n ou chamada Pix. Checkout, frete, estoque, cupons e pontos não foram reescritos nesta etapa. Mercado Pago permanece bloqueado.
+- Não foram feitos pedidos, cobranças, usuários, emails, uploads, emissão de provas ou gravações de estoque para testes.
+- Abuso do checkout anônimo, notificações desvinculadas de evento real, concorrência dos bônus, intenção de visibilidade de catálogo/motoristas e regra comercial de endereço permanecem pendentes. Não foram fechados por suposição nem por bloqueio do convidado.
+- DK - ADM e fontes implantadas não foram inspecionados nesta etapa; não afirmar compatibilidade ponta a ponta ou segurança total. Alterações de Edge Functions seguem publicação gerenciada; TypeScript/build do frontend não comprovam execução Deno ou entrega real.

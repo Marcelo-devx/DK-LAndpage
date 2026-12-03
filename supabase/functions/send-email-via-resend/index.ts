@@ -270,7 +270,7 @@ serve(async (req) => {
     const apiKey = Deno.env.get('RESEND_API_KEY')
     const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'CLUB DK <noreply@dkcwb.com>'
 
-    console.log('[send-email-via-resend] from:', fromEmail, 'apiKey configured:', !!apiKey)
+    console.log('[send-email-via-resend] Delivery configuration checked')
 
     if (!apiKey) {
       console.error('[send-email-via-resend] RESEND_API_KEY not configured')
@@ -284,7 +284,7 @@ serve(async (req) => {
     try { body = await req.json() } catch { body = {} }
     const { to, subject, type, code, resetLink, html, newPassword } = body
 
-    console.log('[send-email-via-resend] recebido:', JSON.stringify({ to, subject, type, hasNewPassword: !!newPassword, newPasswordLength: newPassword?.length, hasCode: !!code, hasResetLink: !!resetLink }))
+    console.log('[send-email-via-resend] Authorized delivery requested')
 
     if (!to || !subject) {
       return new Response(JSON.stringify({ error: 'Missing required fields' }), {
@@ -304,7 +304,6 @@ serve(async (req) => {
           emailHtml = templates.passwordReset(String(resetLink || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))
           break
         case 'new_password':
-          console.log('[send-email-via-resend] usando template newPassword, senha length:', (newPassword || code || '').length)
           emailHtml = templates.newPassword(newPassword || code || '')
           break
         case 'complete_profile':
@@ -336,23 +335,22 @@ serve(async (req) => {
     const responseData = await resendResponse.json()
 
     if (!resendResponse.ok) {
-      console.error('[send-email-via-resend] Resend API error:', JSON.stringify(responseData), 'status:', resendResponse.status, 'from:', fromEmail, 'to:', to)
+      console.error('[send-email-via-resend] Provider rejected delivery', { status: resendResponse.status })
       const errName = responseData?.name || ''
-      const errMsg = responseData?.message || 'Failed to send email'
-      // Retorna o nome do erro para facilitar diagnóstico no frontend
+      const errMsg = 'Serviço de e-mail temporariamente indisponível.'
       return new Response(JSON.stringify({ error: errMsg, errorName: errName, statusCode: resendResponse.status }), {
         status: resendResponse.status,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
 
-    console.log('[send-email-via-resend] Email sent successfully to', to, 'from:', fromEmail)
+    console.log('[send-email-via-resend] Delivery completed')
     return new Response(JSON.stringify({ success: true, data: responseData }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
-  } catch (error) {
-    console.error('[send-email-via-resend] Unexpected error:', error)
+  } catch {
+    console.error('[send-email-via-resend] Delivery unavailable')
     return new Response(JSON.stringify({ error: 'Internal server error' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

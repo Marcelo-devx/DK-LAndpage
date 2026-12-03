@@ -37,15 +37,15 @@ serve(async (req: Request) => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     const cleanEmail = email.trim().toLowerCase();
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cleanEmail));
+    const emailHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    // O limite vem antes da consulta de conta para não revelar existência por respostas 429.
+    const { data: claimed, error: claimError } = await supabase.rpc('claim_signup_request', { p_email_hash: emailHash });
+    if (claimError) throw claimError;
+    if (!claimed) return json({ error: 'Too many requests. Aguarde um minuto.' }, 429);
     const { data: exists, error: existsError } = await supabase.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
     if (existsError) throw existsError;
-    if (exists) return json({ already_exists: true });
-
-    const { data: recent, error: recentError } = await supabase.from('email_links')
-      .select('id').eq('email', cleanEmail).eq('type', 'signup_otp')
-      .gte('created_at', new Date(Date.now() - 60000).toISOString()).limit(1);
-    if (recentError) throw recentError;
-    if (recent?.length) return json({ error: 'Too many requests. Aguarde um minuto.' }, 429);
+    if (exists) return json({ success: true });
 
     const { error: invalidateError } = await supabase.from('email_links').update({ used: true })
       .eq('email', cleanEmail).eq('type', 'signup_otp').eq('used', false);
@@ -69,8 +69,8 @@ serve(async (req: Request) => {
     }
     console.log('[generate-token] Signup verification email sent');
     return json({ success: true });
-  } catch (error) {
-    console.error('[generate-token] Request failed', { message: (error as Error).message });
+  } catch {
+    console.error('[generate-token] Request failed');
     return json({ error: 'Erro ao enviar código' }, 500);
   }
 });

@@ -162,7 +162,6 @@ const Login = () => {
   const [isVerifying, setIsVerifying] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [signUpError, setSignUpError] = useState<{ message: string; hint?: string } | null>(null);
-  const [emailAlreadyExists, setEmailAlreadyExists] = useState(false);
 
   // ── FORGOT PASSWORD state ──
   const [forgotEmail, setForgotEmail] = useState('');
@@ -185,7 +184,7 @@ const Login = () => {
 
   // ── redirectAfterLogin — extracted as useCallback so it can be called directly ──
   const redirectAfterLogin = useCallback(async (session: any) => {
-    logger.log('[Login] redirectAfterLogin iniciado para user:', session.user.id);
+    logger.log('[Login] Authenticated navigation started');
 
     const storedRefCode = sessionStorage.getItem('referral_code');
     if (storedRefCode) {
@@ -197,13 +196,11 @@ const Login = () => {
 
     try {
       logger.log('[Login] buscando perfil...');
-      const { data: profile, error: profileError } = await supabase
+      const { data: profile } = await supabase
         .from('profiles')
         .select('first_name, last_name, phone, cpf_cnpj, gender, date_of_birth, cep, street, number, neighborhood, city, state, must_change_password')
         .eq('id', session.user.id)
         .single();
-
-      logger.log('[Login] perfil recebido:', { profile, profileError });
 
       if (profile?.must_change_password) {
         logger.log('[Login] must_change_password=true → /update-password');
@@ -286,7 +283,6 @@ const Login = () => {
   // ── Ir para Esqueci minha senha com email pré-preenchido ──
   const goToForgotPassword = (email: string) => {
     setForgotEmail(email);
-    setEmailAlreadyExists(false);
     setSignUpError(null);
     setCodeSent(false);
     setOtp('');
@@ -296,7 +292,6 @@ const Login = () => {
   // ── SIGN UP: enviar código ──
   const sendCode = async () => {
     setSignUpError(null);
-    setEmailAlreadyExists(false);
     const email = emailForSignup.trim().toLowerCase();
 
     if (!email) {
@@ -318,10 +313,6 @@ const Login = () => {
       const gen = await supabase.functions.invoke('generate-token', {
         body: { email, captchaToken, captchaAction: 'signup_send' },
       });
-      if ((gen.data as any)?.already_exists) {
-        setEmailAlreadyExists(true);
-        return;
-      }
       if (gen.error || !(gen.data as any)?.success) {
         let errMsg = (gen.data as any)?.error || gen.error?.message || 'Erro ao enviar código';
         if (gen.error?.context instanceof Response) {
@@ -333,9 +324,9 @@ const Login = () => {
       }
       setCodeSent(true);
       setResendCooldown(60);
-      showSuccess(`Código enviado para ${email}!`);
+      showSuccess('Solicitação recebida. Confira seu e-mail ou entre se já tiver uma conta.');
     } catch (err: any) {
-      logger.error('[Login] sendCode unexpected error:', err);
+      logger.error('[Login] Signup request unavailable');
       setSignUpError(translateAuthError(err?.message || 'Erro inesperado'));
     } finally {
       resetCaptcha();
@@ -445,7 +436,6 @@ const Login = () => {
     setSignInError(null);
     setSignUpError(null);
     setForgotError(null);
-    setEmailAlreadyExists(false);
     setCodeSent(false);
     setOtp('');
     setEmailForSignup('');
@@ -506,61 +496,7 @@ const Login = () => {
                       </div>
                     )}
 
-                    {/* ── AVISO: EMAIL JÁ CADASTRADO ── */}
-                    {emailAlreadyExists ? (
-                      <div className="flex flex-col gap-4">
-                        <div className="text-center space-y-1">
-                          <div className="mx-auto w-12 h-12 bg-amber-50 rounded-2xl flex items-center justify-center mb-3">
-                            <UserPlus className="h-6 w-6 text-amber-500" />
-                          </div>
-                          <p className="text-base font-black text-charcoal-gray">Este e-mail já tem cadastro!</p>
-                          <p className="text-sm text-slate-500 leading-relaxed">
-                            O e-mail <span className="font-bold text-sky-600">{emailForSignup}</span> já está registrado na nossa loja.
-                          </p>
-                        </div>
-
-                        {/* Card de destaque - Esqueci minha senha */}
-                        <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 space-y-3">
-                          <div className="flex items-center gap-2">
-                            <KeyRound className="h-4 w-4 text-amber-600 shrink-0" />
-                            <p className="text-xs font-black uppercase tracking-widest text-amber-700">Esqueceu sua senha?</p>
-                          </div>
-                          <p className="text-xs text-amber-700 leading-relaxed">
-                            Clique abaixo e enviaremos uma nova senha para o seu e-mail em segundos.
-                          </p>
-                          <Button
-                            onClick={() => goToForgotPassword(emailForSignup)}
-                            className="w-full h-11 bg-amber-500 hover:bg-amber-400 text-white font-black uppercase tracking-widest text-xs rounded-xl shadow-md transition-all active:scale-95"
-                          >
-                            <KeyRound className="h-4 w-4 mr-2" />
-                            Recuperar minha senha
-                          </Button>
-                        </div>
-
-                        <div className="relative">
-                          <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-stone-200" /></div>
-                          <div className="relative flex justify-center"><span className="bg-white px-3 text-[10px] text-slate-400 font-bold uppercase tracking-widest">ou</span></div>
-                        </div>
-
-                        <Button
-                          onClick={() => { switchView('sign_in'); setSignInEmail(emailForSignup); }}
-                          variant="outline"
-                          className="w-full h-11 font-black uppercase tracking-widest text-xs rounded-xl border-2 border-stone-200 hover:border-sky-400 hover:text-sky-600 transition-all"
-                        >
-                          <LogIn className="h-4 w-4 mr-2" />
-                          Entrar com este e-mail
-                        </Button>
-
-                        <button
-                          type="button"
-                          onClick={() => { setEmailAlreadyExists(false); setEmailForSignup(''); }}
-                          className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-sky-500 transition-colors text-center"
-                        >
-                          Usar outro e-mail
-                        </button>
-                      </div>
-
-                    ) : !codeSent ? (
+                    {!codeSent ? (
                       <>
                         <div className="text-center space-y-1">
                           <div className="mx-auto w-12 h-12 bg-sky-50 rounded-2xl flex items-center justify-center mb-3">
@@ -581,7 +517,7 @@ const Login = () => {
                             type="email"
                             placeholder="seu@email.com"
                             value={emailForSignup}
-                            onChange={(e) => { setEmailForSignup(e.target.value); setSignUpError(null); setEmailAlreadyExists(false); }}
+                            onChange={(e) => { setEmailForSignup(e.target.value); setSignUpError(null); }}
                             onKeyDown={(e) => e.key === 'Enter' && sendCode()}
                             className={cn(
                               "w-full h-12 px-4 rounded-xl border bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 transition-all",
@@ -619,10 +555,11 @@ const Login = () => {
                           <div className="mx-auto w-12 h-12 bg-emerald-50 rounded-2xl flex items-center justify-center mb-3">
                             <CheckCircle2 className="h-6 w-6 text-emerald-500" />
                           </div>
-                          <p className="text-sm font-bold text-charcoal-gray">Código enviado!</p>
+                          <p className="text-sm font-bold text-charcoal-gray">Confira seu e-mail</p>
                           <p className="text-sm text-slate-500">
-                            Insira o código de 6 dígitos enviado para{' '}
-                            <span className="font-bold text-sky-600">{emailForSignup}</span>
+                            Se receber um código de 6 dígitos em{' '}
+                            <span className="font-bold text-sky-600">{emailForSignup}</span>, insira-o abaixo.
+                            Se já tiver conta, entre ou recupere sua senha.
                           </p>
                         </div>
 
@@ -662,8 +599,16 @@ const Login = () => {
                         </div>
 
                         <p className="text-xs text-slate-400 text-center">
-                          Não recebeu? Verifique a caixa de spam.
+                          Se o e-mail puder receber um código de cadastro, confira também a caixa de spam.
                         </p>
+                        <div className="flex flex-col gap-2 text-center">
+                          <Button variant="outline" onClick={() => { switchView('sign_in'); setSignInEmail(emailForSignup); }}>
+                            Já tenho conta — Entrar
+                          </Button>
+                          <Button variant="ghost" onClick={() => goToForgotPassword(emailForSignup)}>
+                            Esqueci minha senha
+                          </Button>
+                        </div>
                       </>
                     )}
                   </div>

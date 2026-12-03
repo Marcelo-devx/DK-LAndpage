@@ -62,11 +62,13 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
+  if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: corsHeaders });
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-    if (!supabaseUrl || !serviceRoleKey) {
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
+    if (!supabaseUrl || !serviceRoleKey || !anonKey) {
       console.error('[update-password-admin] Missing env vars');
       return ok({ success: false, error: 'Servidor não configurado. Contate o suporte.', code: 'server_error' });
     }
@@ -91,15 +93,24 @@ serve(async (req) => {
     // Verificar token do usuário
     const { data: userData, error: userErr } = await supabase.auth.getUser(token);
     if (userErr || !userData?.user) {
-      console.error('[update-password-admin] token verification failed', userErr);
+      console.error('[update-password-admin] Token verification failed');
       return ok({ success: false, error: 'Sessão expirada. Faça login novamente.', code: 'invalid_token' });
     }
 
     const userId = userData.user.id;
-    const userEmail = userData.user.email || '';
-    const userName = userData.user.user_metadata?.full_name || userEmail;
+    const userClient = createClient(supabaseUrl, anonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    const { data: blocked, error: blockedError } = await userClient.rpc('is_account_blocked');
+    if (blockedError) return ok({ success: false, error: 'Não foi possível validar a conta agora.', code: 'server_error' });
+    if (blocked !== false) return ok({ success: false, error: 'Esta conta não pode alterar a senha.', code: 'forbidden' });
+    if (typeof newPassword !== 'string' || newPassword.length < 8 || new TextEncoder().encode(newPassword).length > 72 ||
+        !/[A-Z]/.test(newPassword) || !/\d/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
+      return ok({ success: false, error: 'Use de 8 a 72 bytes, com letra maiúscula, número e caractere especial.', code: 'password_weak' });
+    }
 
-    console.log('[update-password-admin] atualizando senha para userId:', userId);
+    console.log('[update-password-admin] Verified password update requested');
 
     // Atualizar senha via REST Admin API
     const updateRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}`, {
@@ -114,11 +125,11 @@ serve(async (req) => {
 
     if (!updateRes.ok) {
       const errBody = await updateRes.json().catch(() => ({}));
-      console.error('[update-password-admin] REST API error', updateRes.status, errBody);
+      console.error('[update-password-admin] Password update rejected', { status: updateRes.status });
       return ok({ success: false, ...friendlyPasswordError(errBody) });
     }
 
-    console.log('[update-password-admin] senha atualizada com sucesso para userId:', userId);
+    console.log('[update-password-admin] Verified password update completed');
 
     // Limpar must_change_password
     const { error: profileUpdateError } = await supabase
@@ -127,34 +138,27 @@ serve(async (req) => {
       .eq('id', userId);
 
     if (profileUpdateError) {
-      console.error('[update-password-admin] falha ao limpar must_change_password:', profileUpdateError);
+      console.error('[update-password-admin] Profile flag update unavailable');
     } else {
-      console.log('[update-password-admin] must_change_password=false limpo com sucesso para userId:', userId);
+      console.log('[update-password-admin] Profile flag cleared');
     }
 
-    // Notificar por e-mail (não bloqueia o fluxo)
+    // A notificação usa a identidade validada, sem passar destinatário arbitrário.
     try {
-      const notifyRes = await fetch(`${supabaseUrl}/functions/v1/notify-password-change`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${serviceRoleKey}`,
-        },
-        body: JSON.stringify({ email: userEmail, name: userName }),
-      });
-      if (!notifyRes.ok) {
-        console.error('[update-password-admin] notify-password-change failed', notifyRes.status);
+      const { data: notification, error: notifyError } = await userClient.functions.invoke('notify-password-change', { body: {} });
+      if (notifyError || notification?.error || notification?.ok !== true) {
+        console.error('[update-password-admin] Password changed; notification unavailable');
       } else {
-        console.log('[update-password-admin] email de notificação enviado para', userEmail);
+        console.log('[update-password-admin] Own-account notification completed');
       }
-    } catch (e) {
-      console.error('[update-password-admin] notify error', e);
+    } catch {
+      console.error('[update-password-admin] Password changed; notification unavailable');
     }
 
     return ok({ success: true });
 
-  } catch (err: any) {
-    console.error('[update-password-admin] unexpected error', err);
+  } catch {
+    console.error('[update-password-admin] Password update unavailable');
     return ok({ success: false, error: 'Erro inesperado. Tente novamente.', code: 'unexpected' });
   }
 })

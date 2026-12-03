@@ -1,8 +1,8 @@
-// redeploy: 2026-12-03T16:38:07.106Z — republicação solicitada; disponibilidade verificada separadamente
 // @ts-ignore
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 import { getCorsHeaders, createPreflightResponse } from '../_shared/cors.ts'
+import { storeActor } from '../_shared/store-auth.ts'
 
 async function dispatchWithRetry(
   url: string,
@@ -164,6 +164,40 @@ serve(async (req) => {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
       headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json' },
+    })
+  }
+
+  try {
+    let authorized = false
+    const databaseToken = req.headers.get('x-webhook-token') || ''
+    if (/^[a-f0-9]{64}$/.test(databaseToken)) {
+      const { data: verified, error } = await supabase.rpc('verify_trigger_integration_db_token', { p_token: databaseToken })
+      if (error) throw new Error('Database credential verification unavailable')
+      authorized = verified === true
+    }
+    if (!authorized) {
+      const actor = await storeActor(req, true)
+      authorized = actor?.kind === 'internal' || actor?.kind === 'integration'
+      if (actor?.kind === 'staff' && actor.userId) {
+        const { data: profile, error } = await supabase.from('profiles')
+          .select('role').eq('id', actor.userId).maybeSingle()
+        if (error) throw new Error('Staff authorization unavailable')
+        authorized = !!profile && ['adm', 'gerente_geral'].includes(profile.role)
+      }
+    }
+    if (!authorized) {
+      console.warn(`[trigger-integration][${requestId}] Unauthorized dispatch rejected`)
+      return new Response(JSON.stringify({ error: 'Acesso negado. Requer credencial interna ou administrador autorizado.' }), {
+        status: 403,
+        headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      })
+    }
+    console.log(`[trigger-integration][${requestId}] Dispatch authorization verified`)
+  } catch {
+    console.error(`[trigger-integration][${requestId}] Authorization verification unavailable`)
+    return new Response(JSON.stringify({ error: 'Validação de acesso temporariamente indisponível.' }), {
+      status: 503,
+      headers: { ...getCorsHeaders(origin), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     })
   }
 

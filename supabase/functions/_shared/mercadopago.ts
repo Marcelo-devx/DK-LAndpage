@@ -1,13 +1,16 @@
 import { storeAdmin, orderId } from './store-auth.ts';
 declare const Deno: { env: { get(name: string): string | undefined } };
 
-export function mercadoPagoConfiguration() {
+export async function mercadoPagoConfiguration() {
   const publicKey = Deno.env.get('MERCADOPAGO_PUBLIC_KEY')?.trim() || '';
   const configured = !!Deno.env.get('MERCADOPAGO_ACCESS_TOKEN')?.trim() &&
     !!Deno.env.get('MERCADOPAGO_WEBHOOK_SECRET')?.trim() &&
     /^[1-9]\d*$/.test(Deno.env.get('MERCADOPAGO_COLLECTOR_ID')?.trim() || '') &&
     /^(APP_USR|TEST)-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(publicKey);
-  const enabled = configured && Deno.env.get('MERCADOPAGO_CARD_ENABLED') === 'true';
+  if (!configured) return { enabled: false, public_key: null };
+  const { data, error } = await storeAdmin().from('app_settings')
+    .select('value').eq('key', 'mercadopago_card_enabled').maybeSingle();
+  const enabled = !error && data?.value === 'true';
   return { enabled, public_key: enabled ? publicKey : null };
 }
 export function mercadoPagoToken(): string {
@@ -23,7 +26,7 @@ export async function mercadoPagoRequest(path: string, init: RequestInit = {}): 
   if (!readAllowed && !createAllowed) throw new Error('Payment provider operation forbidden');
   const headers = new Headers({ Authorization: 'Bearer ' + mercadoPagoToken(), 'Content-Type': 'application/json' });
   if (createAllowed) {
-    if (!mercadoPagoConfiguration().enabled) throw new Error('Card payments disabled');
+    if (!(await mercadoPagoConfiguration()).enabled) throw new Error('Card payments disabled');
     const idempotencyKey = new Headers(init.headers).get('X-Idempotency-Key') || '';
     if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(idempotencyKey) || typeof init.body !== 'string') throw new Error('Invalid payment creation');
     const payload = JSON.parse(init.body);

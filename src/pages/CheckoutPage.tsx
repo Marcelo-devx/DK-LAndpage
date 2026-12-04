@@ -28,6 +28,7 @@ import ProductImage from '@/components/ProductImage';
 import MercadoPagoCardForm from '@/components/MercadoPagoCardForm';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useMercadoPagoConfig } from '@/hooks/use-mercadopago-config';
+import { useAuth } from '@/context/AuthContext';
 import FreeShippingBanner from '@/components/FreeShippingBanner';
 import { DeliveryAddressModal, type DeliveryAddress } from '@/components/DeliveryAddressModal';
 
@@ -155,7 +156,10 @@ const CheckoutPage = () => {
   const [isCouponsModalOpen, setIsCouponsModalOpen] = useState(false);
   const [userPoints, setUserPoints] = useState<number | null>(null);
   const [isFetchingCep, setIsFetchingCep] = useState(false);
-  const { enabled: isCreditCardEnabled, publicKey: mpPublicKey } = useMercadoPagoConfig();
+  const { enabled: isCardServiceEnabled, publicKey: mpPublicKey } = useMercadoPagoConfig();
+  const { profile: authProfile } = useAuth();
+  const isCreditCardEnabled = isCardServiceEnabled && !!user && authProfile?.id === user.id &&
+    authProfile?.is_credit_card_enabled === true && authProfile?.is_blocked !== true;
   const [isVip, setIsVip] = useState(false);
   const [deliveryType, setDeliveryType] = useState<'local' | 'correios' | null>(null);
   const [shippingCost, setShippingCost] = useState<number>(0);
@@ -1003,7 +1007,9 @@ const CheckoutPage = () => {
 
   const handlePrepareCardPayment = async (data: CheckoutFormData) => {
     if (!isCreditCardEnabled) {
-      showError('Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
+      showError(isCardServiceEnabled
+        ? 'Pagamento com cartão não está liberado para sua conta. Utilize Pix.'
+        : 'Pagamento com cartão em manutenção. Finalize seu pedido com Pix.');
       return;
     }
     const existingCardOrder = sessionStorage.getItem('mp_pending_order_id');
@@ -1814,7 +1820,9 @@ const CheckoutPage = () => {
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle className="text-sm font-bold">Cartão de crédito indisponível</AlertTitle>
               <AlertDescription className="text-xs">
-                O pagamento com cartão está temporariamente indisponível. Finalize seu pedido com Pix pelo WhatsApp.
+                {isCardServiceEnabled
+                  ? 'O pagamento com cartão depende de liberação da loja para sua conta. Finalize com Pix pelo WhatsApp.'
+                  : 'O pagamento com cartão está temporariamente em manutenção. Finalize seu pedido com Pix pelo WhatsApp.'}
               </AlertDescription>
             </Alert>
           )}

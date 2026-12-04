@@ -5,10 +5,10 @@ import { mercadoPagoConfiguration, mercadoPagoAccount, mercadoPagoRequest, recon
 
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: storeCors });
-  if (req.method === 'GET' && new URL(req.url).pathname.endsWith('/health')) return storeJson({ status: 'ok', function: 'process-mercadopago-payment', card_payments_enabled: mercadoPagoConfiguration().enabled });
+  if (req.method === 'GET' && new URL(req.url).pathname.endsWith('/health')) return storeJson({ status: 'ok', function: 'process-mercadopago-payment', card_payments_enabled: (await mercadoPagoConfiguration()).enabled });
   if (req.method !== 'POST') return storeJson({ error: 'Method not allowed' }, 405);
-  if (!mercadoPagoConfiguration().enabled) return storeJson({ success: false, code: 'card_payment_maintenance', error: 'Pagamento com cartão indisponível. Finalize seu pedido com Pix.' }, 503);
   try {
+    if (!(await mercadoPagoConfiguration()).enabled) return storeJson({ success: false, code: 'card_payment_maintenance', error: 'Pagamento com cartão indisponível. Finalize seu pedido com Pix.' }, 503);
     const body = await req.json();
     const allowedFields = ['order_id', 'external_reference', 'token', 'cardToken', 'installments', 'payment_method_id', 'issuer_id', 'payer', 'access_token', 'amount', 'transaction_amount'];
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowedFields.includes(key))) return storeJson({ success: false, error: 'Operação de pagamento inválida.' }, 400);
@@ -31,6 +31,9 @@ serve(async (req: Request) => {
     const { data: settled, error: settledError } = await admin.from('store_mp_payments').select('payment_id').eq('order_id', id).maybeSingle();
     if (settledError) throw new Error('Settlement query failed');
     if (settled) return storeJson({ success: true, status: 'already_processed', order_id: id });
+    const { data: cardAllowed, error: cardAccessError } = await admin.rpc('is_store_card_payment_allowed', { p_user_id: order.user_id });
+    if (cardAccessError) throw new Error('Card authorization query failed');
+    if (cardAllowed !== true) return storeJson({ success: false, code: 'card_access_required', error: 'Pagamento com cartão não está liberado para este cliente. Utilize Pix.' }, 403);
     if (!['Aguardando Pagamento','Pendente'].includes(order.status) || !['Cartão de Crédito','credit_card'].includes(order.payment_method)) return storeJson({ success: false, error: 'Pedido indisponível para pagamento com cartão.' }, 409);
     const token = body.token || body.cardToken;
     const installments = Number(body.installments);

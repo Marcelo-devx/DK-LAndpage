@@ -78,22 +78,36 @@ serve(async (req: Request) => {
     if (requestError) throw new Error('Request cooldown unavailable');
     if (!requestClaimed) return accepted();
 
+    let deliveryStage = 'account_lookup';
     const deliverRecovery = async () => {
+      console.log('[forgot-password] Recovery delivery started');
       const { data: userId, error: lookupError } = await admin.rpc('get_auth_user_id_by_email', { p_email: cleanEmail });
-      if (lookupError) throw new Error('Account lookup unavailable');
+      if (lookupError) {
+        console.error('[forgot-password] Account lookup failed', { code: lookupError.code });
+        throw new Error('Account lookup unavailable');
+      }
       if (!userId) return accepted();
 
+      deliveryStage = 'eligibility_check';
       const [{ data: profile, error: profileError }, { data: blocked, error: blockedError }] = await Promise.all([
         admin.from('profiles').select('is_blocked').eq('id', userId).maybeSingle(),
         admin.from('security_blocked_accounts').select('user_id').eq('user_id', userId).maybeSingle(),
       ]);
-      if (profileError || blockedError) throw new Error('Eligibility check unavailable');
+      if (profileError || blockedError) {
+        console.error('[forgot-password] Eligibility check failed', { profileCode: profileError?.code, blockedCode: blockedError?.code });
+        throw new Error('Eligibility check unavailable');
+      }
       if (!profile || profile.is_blocked || blocked) return accepted();
 
+      deliveryStage = 'recovery_cooldown';
       const { data: claimed, error: claimError } = await admin.rpc('claim_password_recovery_request', { p_user_id: userId });
-      if (claimError) throw new Error('Recovery cooldown unavailable');
+      if (claimError) {
+        console.error('[forgot-password] Recovery cooldown failed', { code: claimError.code });
+        throw new Error('Recovery cooldown unavailable');
+      }
       if (!claimed) return accepted();
 
+      deliveryStage = 'link_generation';
       const { data: link, error: linkError } = await admin.auth.admin.generateLink({
         type: 'recovery', email: cleanEmail, options: { redirectTo: callback.href },
       });
@@ -127,6 +141,7 @@ serve(async (req: Request) => {
         return ownRequest ? json({ error: 'O endereço de recuperação desta loja precisa ser autorizado no Supabase.' }, 503) : accepted();
       }
 
+      deliveryStage = 'email_provider';
       const { data: sent, error: sendError } = await admin.functions.invoke('send-email-via-resend', {
         body: { to: cleanEmail, subject: 'Redefinir sua senha - DKCWB', type: 'password_reset', resetLink: actionLink.href },
       });
@@ -137,7 +152,7 @@ serve(async (req: Request) => {
 
     if (ownRequest) return await deliverRecovery();
     EdgeRuntime.waitUntil(deliverRecovery().catch(() => {
-      console.error('[forgot-password] Background recovery delivery unavailable');
+      console.error('[forgot-password] Background recovery delivery unavailable', { stage: deliveryStage });
     }));
     return accepted();
   } catch {

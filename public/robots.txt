@@ -5,4 +5,4 @@ Disallow: /admin
 Disallow: /checkout
 Disallow: /compras
 Disallow: /perfil
-Sitemap: https://dkcwb.com.br/sitemap.xml
+Sitemap: https://www.dkcwb.com/sitemap.xml

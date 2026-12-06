@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { getSessionOrUser } from '@/lib/auth';
 import { useNavigate, Link } from 'react-router-dom';
@@ -63,6 +63,8 @@ const OrdersPage = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [reviewingItem, setReviewingItem] = useState<{ productId: number; orderId: number; productName: string } | null>(null);
+  const expiredOrdersRef = useRef(new Set<number>());
+  const expirationRefreshRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   // Filtros
   const [dateFilter, setDateFilter] = useState('all');
@@ -205,6 +207,21 @@ const OrdersPage = () => {
       if (!isBackground) setLoading(false);
     }
   }, [navigate]);
+
+  const handleOrderExpiration = useCallback((orderId: number) => {
+    if (expiredOrdersRef.current.has(orderId)) return;
+    expiredOrdersRef.current.add(orderId);
+    if (expirationRefreshRef.current !== null) return;
+    // Agrupa expirações próximas em uma única atualização da lista.
+    expirationRefreshRef.current = setTimeout(() => {
+      expirationRefreshRef.current = null;
+      void fetchOrders(true);
+    }, 250);
+  }, [fetchOrders]);
+
+  useEffect(() => () => {
+    if (expirationRefreshRef.current !== null) clearTimeout(expirationRefreshRef.current);
+  }, []);
 
   useEffect(() => {
     setLoading(true);
@@ -418,7 +435,7 @@ const OrdersPage = () => {
                             {!isPix && (
                               <OrderTimer
                                 createdAt={order.created_at}
-                                onExpire={() => fetchOrders(true)}
+                                onExpire={() => handleOrderExpiration(order.id)}
                                 className="bg-sky-50 border-sky-200"
                               />
                             )}

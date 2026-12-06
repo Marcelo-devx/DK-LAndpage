@@ -1,23 +1,22 @@
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { WifiOff, X, RefreshCw } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 
-// Testa se consegue alcançar o Supabase fazendo uma query leve
 async function testSupabaseConnection(): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000); // 5s timeout
-    const { error } = await supabase
+    const { error, status } = await supabase
       .from('app_settings')
       .select('key')
       .limit(1)
       .abortSignal(controller.signal);
-    clearTimeout(timeout);
-    // Se não houve erro de rede (erro de permissão é ok — significa que chegou no servidor)
-    if (!error || error.code !== 'PGRST') return true;
-    return !error || error.message?.toLowerCase().includes('permission') || (error.code?.startsWith('PGRST') ?? false);
+    // Uma rejeição de permissão também confirma que o servidor foi alcançado.
+    return !error || (status > 0 && status < 500);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -25,51 +24,44 @@ const NetworkErrorBanner = () => {
   const [show, setShow] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const checkingRef = useRef(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastCheckRef = useRef(0);
 
-  const check = async () => {
-    if (checkingRef.current) return;
-    checkingRef.current = true;
-
-    // Primeiro checa o navigator.onLine (rápido, síncrono)
+  const check = useCallback(async () => {
     if (!navigator.onLine) {
       setShow(true);
-      checkingRef.current = false;
+      setDismissed(false);
       return;
     }
+    if (checkingRef.current || Date.now() - lastCheckRef.current < 10000) return;
+    checkingRef.current = true;
+    lastCheckRef.current = Date.now();
 
-    // Depois testa conexão real com o Supabase
-    const ok = await testSupabaseConnection();
-    if (!ok) {
-      setShow(true);
-    } else {
-      setShow(false);
+    try {
+      const ok = await testSupabaseConnection();
+      setShow(!ok);
       setDismissed(false);
+    } finally {
+      checkingRef.current = false;
     }
-    checkingRef.current = false;
-  };
+  }, []);
 
   useEffect(() => {
-    // Aguarda 3s após montar para não atrapalhar o carregamento inicial
-    const initialDelay = setTimeout(() => {
-      check();
-      // Verifica a cada 30s
-      intervalRef.current = setInterval(check, 30000);
-    }, 3000);
-
-    const handleOffline = () => setShow(true);
-    const handleOnline = () => check(); // quando volta online, testa de verdade
+    const initialDelay = setTimeout(() => { void check(); }, 3000);
+    const handleOffline = () => {
+      setShow(true);
+      setDismissed(false);
+    };
+    const handleOnline = () => { void check(); };
 
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
 
     return () => {
       clearTimeout(initialDelay);
-      if (intervalRef.current) clearInterval(intervalRef.current);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
-  }, []);
+  }, [check]);
 
   if (!show || dismissed) return null;
 
@@ -97,8 +89,8 @@ const NetworkErrorBanner = () => {
 
         {/* Mensagem */}
         <p className="text-sm text-slate-300 leading-relaxed mb-3">
-          Seu <span className="text-white font-bold">WiFi está bloqueando</span> o acesso à loja.
-          Isso é comum em algumas redes domésticas.
+          Não foi possível <span className="text-white font-bold">conectar à loja</span>.
+          Verifique sua conexão ou tente novamente em alguns instantes; o serviço também pode estar temporariamente indisponível.
         </p>
 
         {/* Soluções */}

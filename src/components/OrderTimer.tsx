@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clock, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -10,31 +10,45 @@ interface OrderTimerProps {
 
 const OrderTimer = ({ createdAt, onExpire, className }: OrderTimerProps) => {
   const [timeLeft, setTimeLeft] = useState<number>(0);
+  const onExpireRef = useRef(onExpire);
+  const notifiedExpirationRef = useRef<string | null>(null);
   const RESERVATION_TIME_MS = 60 * 60 * 1000; // 60 minutos
+
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
 
   useEffect(() => {
     const calculateTimeLeft = () => {
       const createdDate = new Date(createdAt).getTime();
-      const now = new Date().getTime();
-      const difference = createdDate + RESERVATION_TIME_MS - now;
-      
+      const difference = createdDate + RESERVATION_TIME_MS - Date.now();
       return Math.max(0, Math.floor(difference / 1000));
     };
 
-    setTimeLeft(calculateTimeLeft());
+    const notifyExpiration = () => {
+      if (notifiedExpirationRef.current === createdAt) return;
+      notifiedExpirationRef.current = createdAt;
+      onExpireRef.current?.();
+    };
+
+    const initialRemaining = calculateTimeLeft();
+    setTimeLeft(initialRemaining);
+    if (initialRemaining <= 0) {
+      notifyExpiration();
+      return;
+    }
 
     const timer = setInterval(() => {
       const remaining = calculateTimeLeft();
       setTimeLeft(remaining);
-      
       if (remaining <= 0) {
         clearInterval(timer);
-        onExpire?.();
+        notifyExpiration();
       }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [createdAt, onExpire]);
+  }, [createdAt]);
 
   if (timeLeft <= 0) {
     return (

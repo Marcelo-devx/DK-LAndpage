@@ -1,5 +1,6 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { env } from '@/config/env';
+import { createDataApiGatewayFetch } from './gateway-fetch';
 
 // lockNoOp: contorna o WebLock exclusivo entre abas
 // O SDK só respeita isso se for uma FUNÇÃO truthy — false é ignorado
@@ -13,7 +14,13 @@ const lockNoOp = async <R,>(
 // autoRefreshToken: true mantém sessão ativa mas sem disparar re-renders desnecessários
 // storage: localStorage garante persistência da sessão
 // storageKey: customizado para evitar conflitos
-export const supabase = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY, {
+export const supabase: SupabaseClient = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY, {
+  global: {
+    fetch: createDataApiGatewayFetch(env.VITE_SUPABASE_URL, async (body, authorization, signal) => {
+      const options = { body, headers: { Authorization: authorization }, signal };
+      return supabase.functions.invoke('data-api-gateway', options);
+    }),
+  },
   auth: {
     autoRefreshToken: true,
     persistSession: true,

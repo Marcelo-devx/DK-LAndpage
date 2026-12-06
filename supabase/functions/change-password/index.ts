@@ -3,6 +3,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { dataApiServerFetch } from '../_shared/data-api-gateway-access.ts';
 
 declare const Deno: { env: { get: (name: string) => string | undefined } };
 const corsHeaders = {
@@ -29,7 +30,7 @@ serve(async (req: Request) => {
     }
     const userClient = createClient(supabaseUrl, anonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
+      global: { headers: { Authorization: `Bearer ${token}` }, fetch: dataApiServerFetch },
     });
     const { data: { user }, error: userError } = await userClient.auth.getUser(token);
     if (userError || !user) return json({ error: 'Sessão inválida ou expirada.' }, 401);

@@ -3,6 +3,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
+import { dataApiServerFetch } from '../_shared/data-api-gateway-access.ts';
 
 declare const Deno: any;
 
@@ -100,7 +101,7 @@ serve(async (req) => {
     const userId = userData.user.id;
     const userClient = createClient(supabaseUrl, anonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
+      global: { headers: { Authorization: `Bearer ${token}` }, fetch: dataApiServerFetch },
     });
     const { data: blocked, error: blockedError } = await userClient.rpc('is_account_blocked');
     if (blockedError) return ok({ success: false, error: 'Não foi possível validar a conta agora.', code: 'server_error' });

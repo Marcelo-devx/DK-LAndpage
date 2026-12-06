@@ -3,6 +3,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
+import { dataApiServerFetch } from '../_shared/data-api-gateway-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -75,7 +76,7 @@ serve(async (req) => {
       }
       const authenticatedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
         auth: { persistSession: false, autoRefreshToken: false },
-        global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+        global: { headers: { Authorization: `Bearer ${bearerToken}` }, fetch: dataApiServerFetch },
       })
       const { data: profile } = await authenticatedClient.from('profiles').select('role').eq('id', user.id).single()
       if (!profile || profile.role !== 'adm') {

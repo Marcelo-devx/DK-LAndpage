@@ -1,5 +1,6 @@
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { dataApiServerFetch } from './data-api-gateway-access.ts';
 declare const Deno: { env: { get(name: string): string | undefined } };
 
 export const storeCors = {
@@ -44,7 +45,7 @@ export async function storeActor(req: Request, allowIntegration = false): Promis
   if (!bearer) return null;
   const client = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${bearer}` } },
+    global: { headers: { Authorization: `Bearer ${bearer}` }, fetch: dataApiServerFetch },
   });
   const { data: { user }, error } = await client.auth.getUser(bearer);
   if (error || !user) return null;
